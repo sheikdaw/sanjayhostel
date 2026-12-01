@@ -232,6 +232,9 @@
         <p class="pm-page-subtitle">Month-wise tracking with dynamic export</p>
     </div>
     <div class="pm-header-actions">
+        <button type="button" class="pm-btn-export pm-btn-excel" onclick="openBulkPaymentModal()">
+            <i class="bi bi-cloud-upload"></i> Bulk Upload
+        </button>
         <button type="button" class="pm-btn-export pm-btn-pdf" onclick="exportData('pdf')">
             <i class="bi bi-file-pdf"></i> Export PDF
         </button>
@@ -494,6 +497,161 @@
                     </button>
                 </div>
             </form>
+        </div>
+    </div>
+</div>
+
+
+{{-- BULK PAYMENT UPLOAD MODAL --}}
+<div class="modal fade pm-modal" id="bulkPaymentModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title">
+                    <i class="bi bi-file-earmark-excel"></i>
+                    Bulk Payment Upload
+                </h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+
+            <div class="modal-body">
+                <form id="bulkPaymentForm" enctype="multipart/form-data">
+                    @csrf
+
+                    <div class="row g-3">
+                        <div class="col-md-3">
+                            <label class="pm-form-label" for="bulkMonth">Payment Month <span class="required">*</span></label>
+                            <select name="month" id="bulkMonth" class="pm-form-control" required>
+                                @for($m = 1; $m <= 12; $m++)
+                                    <option value="{{ $m }}" {{ $m == now()->month ? 'selected' : '' }}>
+                                        {{ \Carbon\Carbon::create(null, $m, 1)->format('F') }}
+                                    </option>
+                                @endfor
+                            </select>
+                        </div>
+
+                        <div class="col-md-3">
+                            <label class="pm-form-label" for="bulkYear">Payment Year <span class="required">*</span></label>
+                            <select name="year" id="bulkYear" class="pm-form-control" required>
+                                @for($y = now()->year - 2; $y <= now()->year + 1; $y++)
+                                    <option value="{{ $y }}" {{ $y == now()->year ? 'selected' : '' }}>
+                                        {{ $y }}
+                                    </option>
+                                @endfor
+                            </select>
+                        </div>
+
+                        <div class="col-md-6">
+                            <label class="pm-form-label" for="bulkExcelFile">Excel File <span class="required">*</span></label>
+                            <input type="file" name="excel_file" id="bulkExcelFile"
+                                   class="pm-form-control" accept=".xlsx,.xls" required>
+                            <small class="text-muted">Supported formats: .xlsx and .xls. Maximum 10 MB.</small>
+                        </div>
+                    </div>
+
+                    <div class="alert alert-info mt-3 mb-3">
+                        <strong>Required Excel headings:</strong>
+                        Date, Resident ID, Amount, Fine, Discount, Transaction Type.
+                        <br>
+                        Optional headings: Transaction ID, Remark.
+                        <br>
+                        <strong>Resident ID</strong> must be the numeric primary key from your residents table.
+                        Transaction Type must be <strong>Cash</strong> or <strong>UPI</strong>.
+                    </div>
+
+                    <div class="d-flex justify-content-end">
+                        <button type="submit" class="pm-btn pm-btn-gold" id="bulkPreviewBtn">
+                            <i class="bi bi-eye"></i> Preview &amp; Validate
+                        </button>
+                    </div>
+                </form>
+
+                <div id="bulkPreviewArea" class="mt-4" style="display:none;">
+                    <div class="pm-divider">Validation Summary</div>
+
+                    <div class="row g-3 mb-3">
+                        <div class="col-6 col-md-3">
+                            <div class="pm-pay-summary">
+                                <small class="text-muted">Total Records</small>
+                                <div class="fs-4 fw-bold" id="bulkTotal">0</div>
+                            </div>
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <div class="pm-pay-summary">
+                                <small class="text-success">Valid</small>
+                                <div class="fs-4 fw-bold text-success" id="bulkValid">0</div>
+                            </div>
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <div class="pm-pay-summary">
+                                <small class="text-warning">Skipped</small>
+                                <div class="fs-4 fw-bold text-warning" id="bulkSkipped">0</div>
+                            </div>
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <div class="pm-pay-summary">
+                                <small class="text-danger">Failed</small>
+                                <div class="fs-4 fw-bold text-danger" id="bulkFailed">0</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="table-responsive" style="max-height:360px;">
+                        <table class="table table-sm table-bordered table-hover align-middle">
+                            <thead class="table-light sticky-top">
+                                <tr>
+                                    <th>Excel Row</th>
+                                    <th>Resident ID</th>
+                                    <th>Resident Name</th>
+                                    <th>Date</th>
+                                    <th>Amount</th>
+                                    <th>Type</th>
+                                    <th>Status</th>
+                                    <th>Message</th>
+                                </tr>
+                            </thead>
+                            <tbody id="bulkPreviewTable"></tbody>
+                        </table>
+                    </div>
+
+                    <div class="alert alert-warning mt-3 mb-0">
+                        Only records marked <strong>VALID</strong> will be imported.
+                        Existing monthly payments and duplicate Resident IDs will be skipped.
+                    </div>
+                </div>
+
+                <div id="bulkImportResult" class="mt-4" style="display:none;">
+                    <div class="pm-divider">Import Result</div>
+                    <div class="row g-3">
+                        <div class="col-md-4">
+                            <div class="alert alert-success mb-0">
+                                Imported: <strong id="bulkImported">0</strong>
+                            </div>
+                        </div>
+                        <div class="col-md-4">
+                            <div class="alert alert-warning mb-0">
+                                Skipped: <strong id="bulkImportSkipped">0</strong>
+                            </div>
+                        </div>
+                        <div class="col-md-4">
+                            <div class="alert alert-danger mb-0">
+                                Failed: <strong id="bulkImportFailed">0</strong>
+                            </div>
+                        </div>
+                    </div>
+                    <div id="bulkImportDetails" class="table-responsive mt-3"></div>
+                </div>
+            </div>
+
+            <div class="modal-footer">
+                <button type="button" class="pm-btn pm-btn-outline" data-bs-dismiss="modal">
+                    Close
+                </button>
+                <button type="button" class="pm-btn pm-btn-gold" id="bulkImportBtn"
+                        onclick="importBulkPayments()" disabled>
+                    <i class="bi bi-database-check"></i> Import Valid Payments
+                </button>
+            </div>
         </div>
     </div>
 </div>
@@ -1015,5 +1173,203 @@ function escapeHtml(str) {
 document.addEventListener('DOMContentLoaded', function () {
     loadPayments();
 });
+
+
+// =========================================================
+// BULK PAYMENT UPLOAD
+// Requires the BulkPaymentController preview/import routes.
+// =========================================================
+
+let bulkPaymentToken = null;
+
+function openBulkPaymentModal() {
+    const form = document.getElementById('bulkPaymentForm');
+    form.reset();
+
+    document.getElementById('bulkMonth').value =
+        document.getElementById('pmMonthFilter').value;
+    document.getElementById('bulkYear').value =
+        document.getElementById('pmYearFilter').value;
+
+    document.getElementById('bulkPreviewArea').style.display = 'none';
+    document.getElementById('bulkImportResult').style.display = 'none';
+    document.getElementById('bulkImportBtn').disabled = true;
+    document.getElementById('bulkPreviewTable').innerHTML = '';
+    bulkPaymentToken = null;
+
+    bootstrap.Modal.getOrCreateInstance(
+        document.getElementById('bulkPaymentModal')
+    ).show();
+}
+
+document.getElementById('bulkPaymentForm').addEventListener('submit', async function (e) {
+    e.preventDefault();
+
+    const button = document.getElementById('bulkPreviewBtn');
+    const originalHtml = button.innerHTML;
+
+    if (!document.getElementById('bulkExcelFile').files.length) {
+        showToast('Please select an Excel file.', 'error');
+        return;
+    }
+
+    button.disabled = true;
+    button.innerHTML = '<span class="pm-spinner"></span> Validating...';
+    document.getElementById('bulkImportBtn').disabled = true;
+    document.getElementById('bulkImportResult').style.display = 'none';
+
+    try {
+        const response = await fetch("{{ route('admin.payments.bulk-preview') }}", {
+            method: 'POST',
+            headers: {
+                'X-CSRF-TOKEN': CSRF_TOKEN,
+                'Accept': 'application/json'
+            },
+            body: new FormData(this)
+        });
+
+        const data = await response.json();
+
+        if (!response.ok || !data.success) {
+            const message = data.message ||
+                (data.errors ? Object.values(data.errors).flat().join('\n') : 'Excel validation failed.');
+            showToast(message, 'error');
+            return;
+        }
+
+        bulkPaymentToken = data.token;
+
+        document.getElementById('bulkTotal').textContent = data.summary.total;
+        document.getElementById('bulkValid').textContent = data.summary.valid;
+        document.getElementById('bulkSkipped').textContent = data.summary.skipped;
+        document.getElementById('bulkFailed').textContent = data.summary.failed;
+
+        let html = '';
+
+        data.rows.forEach(row => {
+            const badgeClass = row.status === 'VALID'
+                ? 'bg-success'
+                : (row.status === 'SKIPPED' ? 'bg-warning text-dark' : 'bg-danger');
+
+            html += `
+                <tr>
+                    <td>${escapeHtml(String(row.row ?? ''))}</td>
+                    <td>${escapeHtml(String(row.resident_id ?? ''))}</td>
+                    <td>${escapeHtml(row.resident_name ?? '')}</td>
+                    <td>${escapeHtml(row.payment_date ?? '')}</td>
+                    <td>₹${formatNumber(row.amount)}</td>
+                    <td>${escapeHtml(row.transaction_type ?? '')}</td>
+                    <td><span class="badge ${badgeClass}">${escapeHtml(row.status)}</span></td>
+                    <td>${escapeHtml(row.message ?? '')}</td>
+                </tr>`;
+        });
+
+        document.getElementById('bulkPreviewTable').innerHTML = html;
+        document.getElementById('bulkPreviewArea').style.display = 'block';
+        document.getElementById('bulkImportBtn').disabled = data.summary.valid === 0;
+
+        showToast('Excel validation completed.', 'success');
+
+    } catch (error) {
+        console.error(error);
+        showToast('Unable to validate the Excel file.', 'error');
+    } finally {
+        button.disabled = false;
+        button.innerHTML = originalHtml;
+    }
+});
+
+async function importBulkPayments() {
+    if (!bulkPaymentToken) {
+        showToast('Please preview the Excel file first.', 'error');
+        return;
+    }
+
+    if (!confirm('Import all valid payment records for the selected month?')) {
+        return;
+    }
+
+    const button = document.getElementById('bulkImportBtn');
+    const originalHtml = button.innerHTML;
+
+    button.disabled = true;
+    button.innerHTML = '<span class="pm-spinner"></span> Importing...';
+
+    try {
+        const response = await fetch("{{ route('admin.payments.bulk-import') }}", {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-TOKEN': CSRF_TOKEN,
+                'Accept': 'application/json'
+            },
+            body: JSON.stringify({ token: bulkPaymentToken })
+        });
+
+        const data = await response.json();
+
+        if (!response.ok || !data.success) {
+            showToast(data.message || 'Bulk import failed.', 'error');
+            return;
+        }
+
+        document.getElementById('bulkImported').textContent = data.summary.imported;
+        document.getElementById('bulkImportSkipped').textContent = data.summary.skipped;
+        document.getElementById('bulkImportFailed').textContent = data.summary.failed;
+
+        let details = `
+            <table class="table table-sm table-bordered align-middle">
+                <thead class="table-light">
+                    <tr>
+                        <th>Excel Row</th>
+                        <th>Resident ID</th>
+                        <th>Resident</th>
+                        <th>Status</th>
+                        <th>Message</th>
+                    </tr>
+                </thead><tbody>`;
+
+        (data.details || []).forEach(row => {
+            const badgeClass = row.status === 'IMPORTED'
+                ? 'bg-success'
+                : (row.status === 'SKIPPED' ? 'bg-warning text-dark' : 'bg-danger');
+
+            details += `
+                <tr>
+                    <td>${escapeHtml(String(row.row ?? ''))}</td>
+                    <td>${escapeHtml(String(row.resident_id ?? ''))}</td>
+                    <td>${escapeHtml(row.resident_name ?? '')}</td>
+                    <td><span class="badge ${badgeClass}">${escapeHtml(row.status)}</span></td>
+                    <td>${escapeHtml(row.message ?? '')}</td>
+                </tr>`;
+        });
+
+        details += '</tbody></table>';
+
+        document.getElementById('bulkImportDetails').innerHTML = details;
+        document.getElementById('bulkImportResult').style.display = 'block';
+        document.getElementById('bulkPreviewArea').style.display = 'none';
+
+        bulkPaymentToken = null;
+        button.disabled = true;
+
+        showToast(data.message || 'Bulk import completed.', 'success');
+
+        if (typeof loadPayments === 'function') {
+            loadPayments();
+        }
+
+    } catch (error) {
+        console.error(error);
+        showToast('Network error while importing payments.', 'error');
+    } finally {
+        if (bulkPaymentToken) {
+            button.disabled = false;
+        }
+        button.innerHTML = originalHtml;
+    }
+}
+
+
 </script>
 @endpush

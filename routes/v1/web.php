@@ -14,7 +14,7 @@ use App\Http\Controllers\RoomController;
 use App\Http\Controllers\RoomTypeController;
 use App\Http\Controllers\SitemapController;
 use Illuminate\Support\Facades\Route;
-
+use App\Http\Controllers\BulkPaymentController;
 /*
 |--------------------------------------------------------------------------
 | Public / Marketing Routes
@@ -200,6 +200,14 @@ Route::middleware(['auth'])->prefix('admin')->name('admin.')->group(function () 
         Route::get('/{id}',  [PaymentController::class, 'show'])->name('show');
         Route::put('/{id}',  [PaymentController::class, 'update'])->name('update');
         Route::delete('/{id}', [PaymentController::class, 'destroy'])->name('destroy');
+
+
+        // Bulk Payment Upload
+        Route::post('/bulk-preview', [BulkPaymentController::class, 'preview'])
+            ->name('bulk-preview');
+
+        Route::post('/bulk-import', [BulkPaymentController::class, 'import'])
+            ->name('bulk-import');
     });
 
     // ----- Payment Links -----

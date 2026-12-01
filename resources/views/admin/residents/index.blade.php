@@ -1433,9 +1433,8 @@ async function liveRefresh() {
 
         if (data.success) {
             grid.innerHTML = data.html;
-            // Re-apply client-side filters (search/room/bed are already server-side,
-            // but keeping this ensures consistency)
-            applyClientFilters();
+            applyClientFilters();   // re-apply text filters to new DOM
+            updateCountLabel();     // reset count label
         }
     } catch (err) {
         console.error('liveRefresh error', err);
@@ -1957,6 +1956,9 @@ function exportResidents(format) {
 
 /* =========================================================
  |  CLIENT FILTERS (live, no reload)
+ |  - Text inputs → client-side (fast)
+ |  - Dropdowns (hostel/food/status) → SERVER-SIDE via liveRefresh()
+ |    because server query controls which rows exist in the DOM.
  ========================================================= */
 
 var searchInput  = document.getElementById('rsSearchInput');
@@ -1967,34 +1969,28 @@ var bedFilter    = document.getElementById('rsBedFilter');
 var statusFilter = document.getElementById('rsStatusFilter');
 
 function applyClientFilters() {
-    var search   = searchInput.value.toLowerCase().trim();
-    var hostelId = hostelFilter.value;
-    var food     = foodFilter.value;
-    var roomNo   = roomFilter.value.toLowerCase().trim();
-    var bedNo    = bedFilter.value.toLowerCase().trim();
+    var search = searchInput.value.toLowerCase().trim();
+    var roomNo = roomFilter.value.toLowerCase().trim();
+    var bedNo  = bedFilter.value.toLowerCase().trim();
 
     var visible = 0;
 
     document.querySelectorAll('.rs-card').forEach(function(card) {
-        var name         = card.getAttribute('data-name') || '';
-        var code         = card.getAttribute('data-code') || '';
-        var phone        = card.getAttribute('data-phone') || '';
-        var cardHostelId = card.getAttribute('data-hostel-id') || '';
-        var cardFood     = card.getAttribute('data-food') || '';
-        var cardRoom     = card.getAttribute('data-room') || '';
-        var cardBed      = card.getAttribute('data-bed') || '';
+        var name  = card.getAttribute('data-name') || '';
+        var code  = card.getAttribute('data-code') || '';
+        var phone = card.getAttribute('data-phone') || '';
+        var cRoom = card.getAttribute('data-room') || '';
+        var cBed  = card.getAttribute('data-bed') || '';
 
         var matchSearch = !search ||
             name.indexOf(search) > -1 ||
             code.indexOf(search) > -1 ||
             phone.indexOf(search) > -1;
 
-        var matchHostel = !hostelId || cardHostelId === hostelId;
-        var matchFood   = !food     || cardFood === food;
-        var matchRoom   = !roomNo   || cardRoom.indexOf(roomNo) > -1;
-        var matchBed    = !bedNo    || cardBed.indexOf(bedNo) > -1;
+        var matchRoom = !roomNo || cRoom.indexOf(roomNo) > -1;
+        var matchBed  = !bedNo  || cBed.indexOf(bedNo) > -1;
 
-        if (matchSearch && matchHostel && matchFood && matchRoom && matchBed) {
+        if (matchSearch && matchRoom && matchBed) {
             card.style.display = '';
             visible++;
         } else {
@@ -2015,17 +2011,15 @@ function updateCountLabel(count) {
     }
 }
 
-// Live (client-side) — no reload
+// Text inputs → client-side (no network)
 searchInput.addEventListener('input',  applyClientFilters);
-hostelFilter.addEventListener('change', applyClientFilters);
-foodFilter.addEventListener('change',  applyClientFilters);
 roomFilter.addEventListener('input',   applyClientFilters);
 bedFilter.addEventListener('input',    applyClientFilters);
 
-// Status change → server refresh (so DB pagination/filter is correct)
-statusFilter.addEventListener('change', function () {
-    liveRefresh();
-});
+// Dropdowns → server-side (re-query DB so the DOM contains the right rows)
+hostelFilter.addEventListener('change', liveRefresh);
+foodFilter.addEventListener('change',   liveRefresh);
+statusFilter.addEventListener('change', liveRefresh);
 
 /* =========================================================
  |  CONTEXT MENU

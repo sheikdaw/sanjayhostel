@@ -20,40 +20,50 @@ class AuthController extends Controller
     {
         return view('auth.login');
     }
-    public function submitLogin(Request $request)
-    {
-        $validator = Validator::make($request->all(), [
-            'email' => 'required|email',
-            'password' => 'required|min:6',
-        ]);
 
-        if ($validator->fails()) {
-            return response()->json([
-                'status' => false,
-                'message' => 'Validation error',
-                'errors' => $validator->errors()
-            ], 422);
-        }
+public function submitLogin(Request $request)
+{
+    $validator = Validator::make($request->all(), [
+        'email' => 'required|email',
+        'password' => 'required|string|min:6',
+    ]);
 
-        // Attempt to login
-        $credentials = $request->only('email', 'password');
-        $remember = $request->has('remember') ? true : false;
-
-        if (Auth::attempt($credentials, $remember)) {
-            $user = Auth::user();
-
-            return response()->json([
-                'status' => true,
-                'message' => 'Login successful! Redirecting...',
-                'redirect' => $this->getDashboardRoute($user->role)
-            ]);
-        }
-
+    if ($validator->fails()) {
         return response()->json([
             'status' => false,
-            'message' => 'Invalid email or password. Please try again.'
-        ], 401);
+            'message' => 'Validation error',
+            'errors' => $validator->errors(),
+        ], 422);
     }
+
+    $credentials = [
+        'email' => $request->email,
+        'password' => $request->password,
+        'is_active' => 1,
+    ];
+
+    $remember = $request->boolean('remember');
+
+    if (Auth::attempt($credentials, $remember)) {
+
+        // Regenerate session ID after successful login
+        $request->session()->regenerate();
+
+        $user = Auth::user();
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Login successful!',
+            'redirect' => $this->getDashboardRoute($user->role),
+        ]);
+    }
+
+    return response()->json([
+        'status' => false,
+        'message' => 'Invalid credentials or account is inactive.',
+    ], 401);
+}
+
     private function getDashboardRoute(string $role): string
     {
         return match ($role) {

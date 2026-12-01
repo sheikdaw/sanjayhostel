@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use App\Models\ResidentStay;
 
 class PublicPaymentController extends Controller
 {
@@ -402,135 +403,362 @@ class PublicPaymentController extends Controller
      |  DUES CALCULATION
      ========================================================= */
 
+
     private function calculateDues(Resident $resident, Carbon $asOf): array
     {
         $currentMonth = (int) $asOf->month;
         $currentYear  = (int) $asOf->year;
-        $rent         = (float) $resident->rent_amount;
 
-        $allocations     = [];
-        $previousMonths  = [];
+        $currentMonthStart = Carbon::create(
+            $currentYear,
+            $currentMonth,
+            1
+        )->startOfMonth();
+
+        $currentMonthEnd = $currentMonthStart->copy()->endOfMonth();
+
+        $allocations = [];
+        $previousMonths = [];
         $previousPending = 0;
 
-        $cursor            = Carbon::parse($resident->joining_date)->startOfMonth();
-        $currentMonthStart = Carbon::create($currentYear, $currentMonth, 1)->startOfMonth();
+        /*
+    |--------------------------------------------------------------------------
+    | Load Existing Payments
+    |--------------------------------------------------------------------------
+    */
 
-        $paymentsByMonth = Payment::where('resident_id', $resident->id)->get()
-            ->groupBy(fn ($p) => $p->year . '-' . str_pad($p->month, 2, '0', STR_PAD_LEFT));
+        $paymentsByMonth = Payment::where('resident_id', $resident->id)
+            ->get()
+            ->groupBy(function ($payment) {
+                return $payment->year . '-' .
+                    str_pad($payment->month, 2, '0', STR_PAD_LEFT);
+            });
+
+        /*
+    |--------------------------------------------------------------------------
+    | Load Resident Stay History
+    |--------------------------------------------------------------------------
+    */
+
+        $stays = ResidentStay::where('resident_id', $resident->id)
+            ->orderBy('join_date')
+            ->get();
+
+        /*
+    |--------------------------------------------------------------------------
+    | Find Stay For A Particular Month
+    |--------------------------------------------------------------------------
+    */
+
+        $getStayForMonth = function (Carbon $monthDate) use ($stays) {
+
+            $monthStart = $monthDate->copy()->startOfMonth();
+            $monthEnd = $monthDate->copy()->endOfMonth();
+
+            return $stays
+                ->filter(function ($stay) use ($monthStart, $monthEnd) {
+
+                    $joinDate = Carbon::parse($stay->join_date);
+
+                    $vacateDate = $stay->vacate_date
+                        ? Carbon::parse($stay->vacate_date)
+                        : null;
+
+                    return $joinDate->lte($monthEnd)
+                        && (
+                            !$vacateDate ||
+                            $vacateDate->gte($monthStart)
+                        );
+                })
+                ->sortByDesc('join_date')
+                ->first();
+        };
+
+        /*
+    |--------------------------------------------------------------------------
+    | PREVIOUS MONTH DUES
+    |--------------------------------------------------------------------------
+    |
+    | Existing payment:
+    |     Use saved balance_amount.
+    |
+    | No payment + Stay exists:
+    |     Calculate full month's rent.
+    |
+    | No payment + No Stay:
+    |     No rent.
+    |
+    */
+
+        $cursor = Carbon::parse($resident->joining_date)->startOfMonth();
 
         while ($cursor->lt($currentMonthStart)) {
-            $payments = $paymentsByMonth[$cursor->format('Y-m')] ?? collect();
 
-            $due = $payments->count() > 0
-                ? (float) $payments->sum('balance_amount')
-                : $rent;
+            $monthKey = $cursor->format('Y-m');
+
+            $payments = $paymentsByMonth->get($monthKey, collect());
+
+            $stay = $getStayForMonth($cursor);
+
+            $due = 0;
+            $monthRent = 0;
+            $monthFine = 0;
+            $monthDiscount = 0;
+
+            if ($payments->isNotEmpty()) {
+
+                // Preserve previously saved payment balances.
+                $due = (float) $payments->sum('balance_amount');
+
+                $monthRent = (float) $payments->sum('rent_amount');
+                $monthFine = (float) $payments->sum('fine_amount');
+                $monthDiscount = (float) $payments->sum('discount_amount');
+            } elseif ($stay) {
+
+                // Charge only when Stay History confirms occupancy.
+                $monthRent = (float) (
+                    $stay->rent_amount ?? $resident->rent_amount
+                );
+
+                // No new date discount for previous unrecorded months.
+                $due = max(0, $monthRent);
+            }
 
             if ($due > 0) {
+
+                $due = round($due, 2);
+
                 $previousPending += $due;
-                $previousMonths[] = ['label' => $cursor->format('F Y'), 'amount' => round($due, 2)];
-                $allocations[]    = [
-                    'month'    => (int) $cursor->month,
-                    'year'     => (int) $cursor->year,
-                    'amount'   => round($due, 2),
-                    'discount' => 0,
-                    'rent'     => $rent,
-                    'fine'     => 0,
+
+                $previousMonths[] = [
+                    'label' => $cursor->format('F Y'),
+                    'amount' => $due,
+                ];
+
+                $allocations[] = [
+                    'month' => (int) $cursor->month,
+                    'year' => (int) $cursor->year,
+                    'amount' => $due,
+                    'discount' => $monthDiscount,
+                    'rent' => $monthRent,
+                    'fine' => $monthFine,
                 ];
             }
 
             $cursor->addMonth();
         }
 
-        $currentPayments = $paymentsByMonth[$currentMonthStart->format('Y-m')] ?? collect();
+        /*
+    |--------------------------------------------------------------------------
+    | CURRENT MONTH PAYMENTS
+    |--------------------------------------------------------------------------
+    */
 
-        $paid     = 0;
-        $discount = 0;
-        $fine     = 0;
-        foreach ($currentPayments as $p) {
-            $paid     += (float) $p->cash_paid_amount + (float) $p->upi_paid_amount;
-            $discount += (float) $p->discount_amount;
-            $fine     += (float) $p->fine_amount;
+        $currentMonthKey = $currentMonthStart->format('Y-m');
+
+        $currentPayments = $paymentsByMonth->get(
+            $currentMonthKey,
+            collect()
+        );
+
+        $currentStay = $getStayForMonth($currentMonthStart);
+
+        $hasRow = $currentPayments->isNotEmpty();
+        $hasStay = (bool) $currentStay;
+
+        $paid = 0;
+        $storedDiscount = 0;
+        $fine = 0;
+        $rent = 0;
+        $savedBalance = 0;
+
+        foreach ($currentPayments as $payment) {
+
+            $paid +=
+                (float) $payment->cash_paid_amount +
+                (float) $payment->upi_paid_amount;
+
+            $storedDiscount += (float) $payment->discount_amount;
+            $fine += (float) $payment->fine_amount;
+            $rent += (float) $payment->rent_amount;
+            $savedBalance += (float) $payment->balance_amount;
         }
 
-        $hasRow = $currentPayments->count() > 0;
+        /*
+    |--------------------------------------------------------------------------
+    | CURRENT MONTH RENT AND DISCOUNT
+    |--------------------------------------------------------------------------
+    */
 
-        // Fully paid = row exists AND paid covers what's owed after stored discount.
-        $isFullyPaid = false;
+        $dateDiscount = 0;
+        $totalDiscount = 0;
+        $appliedDateDiscount = 0;
+        $manualDiscount = 0;
+
         if ($hasRow) {
-            $paidAfterDiscount = max(0, $rent + $fine - $discount);
-            $isFullyPaid       = ($paid > 0) && ($paid >= $paidAfterDiscount);
-        }
 
-        // ⚠️ SAME resolveDiscount() used in PaymentController.
-        $disc = $this->resolveDiscount($discount, $hasRow, $isFullyPaid, $asOf);
+            /*
+         * Existing payment record:
+         * Never replace its saved rent, discount or balance
+         * with newly calculated values.
+         */
 
-        $dateDiscount        = $disc['date'];
-        $totalDiscount       = $disc['total'];
-        $appliedDateDiscount = $disc['applied'];
+            $totalDiscount = $storedDiscount;
+            $manualDiscount = $storedDiscount;
 
-        $currentDue     = max(0, $rent + $fine - $totalDiscount);
-        $currentBalance = $hasRow
-            ? max(0, $currentDue - $paid)
-            : $currentDue;
+            $currentDue = max(
+                0,
+                $rent + $fine - $storedDiscount
+            );
 
-        if (!$hasRow) {
-            $status = 'UNPAID';
-        } elseif ($currentBalance > 0) {
-            $status = 'PARTIAL';
+            // Saved balance is authoritative.
+            $currentBalance = max(0, $savedBalance);
+
+            // Current date discount is not applied again.
+            $dateDiscount = $this->getDateBasedDiscount($asOf);
+            $appliedDateDiscount = 0;
+        } elseif ($hasStay) {
+
+            /*
+         * No payment record:
+         * Use the rent snapshot from Stay History.
+         */
+
+            $rent = (float) (
+                $currentStay->rent_amount ?? $resident->rent_amount
+            );
+
+            $dateDiscount = $this->getDateBasedDiscount($asOf);
+
+            $totalDiscount = $dateDiscount;
+            $appliedDateDiscount = $dateDiscount;
+            $manualDiscount = 0;
+
+            $currentDue = max(
+                0,
+                $rent - $totalDiscount
+            );
+
+            $currentBalance = $currentDue;
         } else {
-            $status = 'PAID';
+
+            // No stay and no payment record.
+            $rent = 0;
+            $fine = 0;
+            $paid = 0;
+
+            $dateDiscount = 0;
+            $totalDiscount = 0;
+            $appliedDateDiscount = 0;
+            $manualDiscount = 0;
+
+            $currentDue = 0;
+            $currentBalance = 0;
         }
+
+        /*
+    |--------------------------------------------------------------------------
+    | CURRENT MONTH ALLOCATION
+    |--------------------------------------------------------------------------
+    */
 
         if ($currentBalance > 0) {
+
             $allocations[] = [
-                'month'    => $currentMonth,
-                'year'     => $currentYear,
-                'amount'   => round($currentBalance, 2),
+                'month' => $currentMonth,
+                'year' => $currentYear,
+                'amount' => round($currentBalance, 2),
                 'discount' => round($totalDiscount, 2),
-                'rent'     => $rent,
-                'fine'     => round($fine, 2),
+                'rent' => round($rent, 2),
+                'fine' => round($fine, 2),
             ];
         }
 
-        Log::info('calculateDues debug', [
-            'resident_id'         => $resident->id,
-            'as_of'               => $asOf->toDateTimeString(),
-            'as_of_day'           => $asOf->day,
-            'timezone'            => $asOf->timezoneName ?? config('app.timezone'),
-            'has_current_payment' => $hasRow,
-            'is_fully_paid'       => $isFullyPaid,
-            'stored_discount'     => round($discount, 2),
-            'date_rule_discount'  => round($dateDiscount, 2),
-            'applied_date_disc'   => round($appliedDateDiscount, 2),
-            'total_discount'      => round($totalDiscount, 2),
-            'rent'                => round($rent, 2),
-            'fine'                => round($fine, 2),
-            'current_due'         => round($currentDue, 2),
-            'current_balance'     => round($currentBalance, 2),
+        /*
+    |--------------------------------------------------------------------------
+    | CURRENT MONTH STATUS
+    |--------------------------------------------------------------------------
+    */
+
+        if (!$hasStay && !$hasRow) {
+
+            $status = 'NO_STAY';
+        } elseif (!$hasRow) {
+
+            $status = 'UNPAID';
+        } elseif ($currentBalance > 0) {
+
+            $status = 'PARTIAL';
+        } else {
+
+            $status = 'PAID';
+        }
+
+        /*
+    |--------------------------------------------------------------------------
+    | DEBUG LOG
+    |--------------------------------------------------------------------------
+    */
+
+        Log::info('Stay History calculateDues', [
+            'resident_id' => $resident->id,
+            'as_of' => $asOf->toDateTimeString(),
+
+            'has_stay' => $hasStay,
+            'has_payment' => $hasRow,
+
+            'rent' => round($rent, 2),
+            'discount' => round($totalDiscount, 2),
+            'fine' => round($fine, 2),
+            'paid' => round($paid, 2),
+
+            'previous_pending' => round($previousPending, 2),
+            'current_due' => round($currentDue, 2),
+            'current_balance' => round($currentBalance, 2),
+
+            'status' => $status,
         ]);
+
+        /*
+    |--------------------------------------------------------------------------
+    | RETURN
+    |--------------------------------------------------------------------------
+    */
 
         return [
             'current_month' => [
-                'month'                 => $currentMonthStart->format('F Y'),
-                'rent'                  => round($rent, 2),
-                'manual_discount'       => round($disc['manual'], 2),
-                'date_discount'         => round($dateDiscount, 2),
+                'month' => $currentMonthStart->format('F Y'),
+                'rent' => round($rent, 2),
+
+                'manual_discount' => round($manualDiscount, 2),
+                'date_discount' => round($dateDiscount, 2),
                 'applied_date_discount' => round($appliedDateDiscount, 2),
-                'total_discount'        => round($totalDiscount, 2),
-                'fine'                  => round($fine, 2),
-                'paid'                  => round($paid, 2),
-                'balance'               => round($currentBalance, 2),
-                'due'                   => round($currentDue, 2),
-                'status'                => $status,
+                'total_discount' => round($totalDiscount, 2),
+
+                'fine' => round($fine, 2),
+                'paid' => round($paid, 2),
+
+                'balance' => round($currentBalance, 2),
+                'due' => round($currentDue, 2),
+
+                'status' => $status,
+                'has_stay' => $hasStay,
             ],
+
             'previous_pending' => [
-                'total'  => round($previousPending, 2),
+                'total' => round($previousPending, 2),
                 'months' => $previousMonths,
             ],
-            'total_due'   => round($previousPending + $currentBalance, 2),
+
+            'total_due' => round(
+                $previousPending + $currentBalance,
+                2
+            ),
+
             'allocations' => $allocations,
         ];
     }
+
 
     /* =========================================================
      |  APPLY PAYMENT (gateway callback)
@@ -731,7 +959,7 @@ class PublicPaymentController extends Controller
             ->whereRaw('UPPER(status) = ?', ['ACTIVE'])
             ->where(function ($q) use ($phone, $last10) {
                 $q->where('phone', $phone)
-                  ->orWhere('phone', 'LIKE', "%{$last10}%");
+                    ->orWhere('phone', 'LIKE', "%{$last10}%");
             })
             ->first();
 
@@ -853,7 +1081,7 @@ class PublicPaymentController extends Controller
         }
 
         // Duplicate UTR check within hostel
-        $dup = Payment::whereHas('resident', fn ($q) => $q->where('hostel_id', $hostel->id))
+        $dup = Payment::whereHas('resident', fn($q) => $q->where('hostel_id', $hostel->id))
             ->where('transaction_id', $data['transaction_id'])
             ->exists();
         if ($dup) {
@@ -907,7 +1135,8 @@ class PublicPaymentController extends Controller
                         $tag . 'UPI ' . $data['transaction_id']
                             . ($data['note'] ? ' | ' . $data['note'] : '')
                             . ($payment->remark ? ' | ' . $payment->remark : ''),
-                        0, 255
+                        0,
+                        255
                     );
 
                     $payment->update([
@@ -920,10 +1149,11 @@ class PublicPaymentController extends Controller
                     ]);
                     $touched[] = $payment->id;
                 } else {
-                    $payable = max(0,
+                    $payable = max(
+                        0,
                         (float) ($alloc['rent'] ?? 0)
-                        + (float) ($alloc['fine'] ?? 0)
-                        - (float) ($alloc['discount'] ?? 0)
+                            + (float) ($alloc['fine'] ?? 0)
+                            - (float) ($alloc['discount'] ?? 0)
                     );
                     $balance = max(0, $payable - $credit);
 
@@ -949,7 +1179,8 @@ class PublicPaymentController extends Controller
                         'remark'           => substr(
                             $tag . 'UPI ' . $data['transaction_id']
                                 . ($data['note'] ? ' | ' . $data['note'] : ''),
-                            0, 255
+                            0,
+                            255
                         ),
                     ]);
 

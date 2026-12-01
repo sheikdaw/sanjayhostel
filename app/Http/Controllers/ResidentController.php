@@ -11,6 +11,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
+use App\Models\ResidentStay;
+use App\Services\ResidentStayService;
 use Barryvdh\DomPDF\Facade\Pdf;
 
 class ResidentController extends Controller
@@ -30,7 +32,10 @@ class ResidentController extends Controller
             $hostelQuery->whereIn('id', $user->hostel_ids ?? []);
         }
         $hostels = $hostelQuery->get([
-            'id', 'hostel_name', 'hostel_code', 'employee_code_prefix',
+            'id',
+            'hostel_name',
+            'hostel_code',
+            'employee_code_prefix',
         ]);
 
         $roomQuery = Room::with(['hostel', 'beds' => function ($q) {
@@ -107,13 +112,13 @@ class ResidentController extends Controller
                     : 'Get started by adding your first resident.');
 
             return '<div class="rs-empty">'
-                 .   '<div class="rs-empty-icon"><i class="bi bi-people"></i></div>'
-                 .   '<h5>No Residents</h5>'
-                 .   '<p>' . e($msg) . '</p>'
-                 .   '<button type="button" class="rs-btn-primary" onclick="openCreateModal()">'
-                 .     '<i class="bi bi-person-plus"></i> Add Resident'
-                 .   '</button>'
-                 . '</div>';
+                .   '<div class="rs-empty-icon"><i class="bi bi-people"></i></div>'
+                .   '<h5>No Residents</h5>'
+                .   '<p>' . e($msg) . '</p>'
+                .   '<button type="button" class="rs-btn-primary" onclick="openCreateModal()">'
+                .     '<i class="bi bi-person-plus"></i> Add Resident'
+                .   '</button>'
+                . '</div>';
         }
 
         $html = '';
@@ -148,10 +153,11 @@ class ResidentController extends Controller
         $rent       = number_format((float) $resident->rent_amount, 0);
         $deposit    = number_format((float) $resident->deposit_amount, 0);
 
-        $resId     = (int) $resident->id;
-        $safeName  = e(addslashes($resident->name));
-        $dataRoom  = e(strtolower($roomNo));
-        $dataBed   = e(strtolower($bedNo));
+        $resId       = (int) $resident->id;
+        $hostelId    = (int) $resident->hostel_id;   // ✅ FIXED
+        $safeName    = e(addslashes($resident->name));
+        $dataRoom    = e(strtolower($roomNo));
+        $dataBed     = e(strtolower($bedNo));
 
         $foodIcon = $resident->food_status === 'WITH_FOOD' ? 'egg-fried' : 'cup-hot';
         $foodText = $resident->food_status === 'WITH_FOOD' ? 'With Food' : 'Without Food';
@@ -179,7 +185,7 @@ class ResidentController extends Controller
      data-name="{$this->e(strtolower($resident->name))}"
      data-code="{$this->e(strtolower($resident->resident_code))}"
      data-phone="{$this->e($resident->phone)}"
-     data-hostel-id="{$resId}"
+     data-hostel-id="{$hostelId}"
      data-status="{$this->e($resident->status)}"
      data-food="{$this->e($resident->food_status)}"
      data-room="{$dataRoom}"
@@ -320,9 +326,9 @@ HTML;
             $search = $request->search;
             $query->where(function ($q) use ($search) {
                 $q->where('residents.name', 'like', "%{$search}%")
-                  ->orWhere('residents.resident_code', 'like', "%{$search}%")
-                  ->orWhere('residents.phone', 'like', "%{$search}%")
-                  ->orWhere('residents.employee_code', 'like', "%{$search}%");
+                    ->orWhere('residents.resident_code', 'like', "%{$search}%")
+                    ->orWhere('residents.phone', 'like', "%{$search}%")
+                    ->orWhere('residents.employee_code', 'like', "%{$search}%");
             });
         }
 
@@ -340,7 +346,8 @@ HTML;
 
         $validator = Validator::make($request->all(), [
             'hostel_id' => [
-                'required', 'exists:hostels,id',
+                'required',
+                'exists:hostels,id',
                 function ($attr, $value, $fail) {
                     if (!auth()->user()->hasAccessToHostel($value)) {
                         $fail('You do not have access to this hostel.');
@@ -349,7 +356,8 @@ HTML;
             ],
             'room_id' => 'required|exists:rooms,id',
             'bed_id'  => [
-                'required', 'exists:beds,id',
+                'required',
+                'exists:beds,id',
                 function ($attr, $value, $fail) use ($request) {
                     $bed = Bed::find($value);
                     if ($bed && $bed->room_id != $request->room_id) {
@@ -406,7 +414,7 @@ HTML;
 
             $data['employee_code'] = null;
             $resident = Resident::create($data);
-
+            app(ResidentStayService::class)->createFirstStay($resident);
             $employeeCode = $this->generateEmployeeCode($resident->hostel_id, $resident->id);
             $employeeCode = $this->ensureUniqueEmployeeCode($employeeCode, $resident->id);
             $resident->update(['employee_code' => $employeeCode]);
@@ -476,7 +484,9 @@ HTML;
             'room_id'   => 'required|exists:rooms,id',
             'bed_id'    => 'required|exists:beds,id',
             'resident_code' => [
-                'required', 'string', 'max:50',
+                'required',
+                'string',
+                'max:50',
                 Rule::unique('residents', 'resident_code')->ignore($id),
             ],
             'name'             => 'required|string|max:255',
@@ -493,7 +503,9 @@ HTML;
             'deposit_amount'   => 'nullable|numeric|min:0',
             'status'           => 'required|in:ACTIVE,VACATED',
             'employee_code'    => [
-                'nullable', 'string', 'max:50',
+                'nullable',
+                'string',
+                'max:50',
                 Rule::unique('residents', 'employee_code')->ignore($id),
             ],
             'biometric_access' => 'nullable|boolean',
@@ -540,32 +552,27 @@ HTML;
             $resident->update($data);
 
             if ($oldBedId != $resident->bed_id) {
-                $this->freeBed($oldBedId);
+                $this->markBedVacant($oldBedId);
                 $this->markBedOccupied($resident->bed_id);
-            }
-
-            if ($oldStatus === 'ACTIVE' && $data['status'] === 'VACATED') {
-                $this->freeBed($resident->bed_id);
-                $this->disableBiometric($resident);
-            }
-
-            if ($oldStatus === 'VACATED' && $data['status'] === 'ACTIVE') {
-                $this->markBedOccupied($resident->bed_id);
-            }
-
-            $this->updateRoomStatus($oldRoomId);
-            if ($oldRoomId != $resident->room_id) {
+                $this->updateRoomStatus($oldRoomId);
                 $this->updateRoomStatus($resident->room_id);
+            }
+
+            if ($oldStatus !== $resident->status) {
+                if ($resident->status === 'VACATED') {
+                    $this->markBedVacant($resident->bed_id);
+                    $this->updateRoomStatus($resident->room_id);
+                } else {
+                    $this->markBedOccupied($resident->bed_id);
+                    $this->updateRoomStatus($resident->room_id);
+                }
             }
 
             DB::commit();
 
-            $resident = $resident->fresh()->load(['hostel', 'room', 'bed']);
-
             return response()->json([
-                'success'  => true,
-                'message'  => 'Resident updated successfully!',
-                'resident' => $resident,
+                'success' => true,
+                'message' => 'Resident updated successfully!',
             ]);
         } catch (\Exception $e) {
             DB::rollBack();
@@ -573,6 +580,92 @@ HTML;
                 'success' => false,
                 'message' => 'Failed to update: ' . $e->getMessage(),
             ], 500);
+        }
+    }
+
+    /* =========================================================
+     |  VACATE
+     ========================================================= */
+
+    public function vacate($id)
+    {
+        try {
+            $resident = Resident::findOrFail($id);
+
+            if (!auth()->user()->hasAccessToHostel($resident->hostel_id)) {
+                return response()->json(['success' => false, 'message' => 'No access'], 403);
+            }
+
+            if ($resident->status === 'VACATED') {
+                return response()->json(['success' => false, 'message' => 'Already vacated'], 400);
+            }
+
+            DB::beginTransaction();
+
+            $resident->update([
+                'status'      => 'VACATED',
+                'vacate_date' => now()->format('Y-m-d'),
+            ]);
+
+            $this->markBedVacant($resident->bed_id);
+            $this->updateRoomStatus($resident->room_id);
+
+            DB::commit();
+
+            return response()->json([
+                'success' => true,
+                'message' => $resident->name . ' has been vacated.',
+            ]);
+        } catch (\Exception $e) {
+            DB::rollBack();
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
+        }
+    }
+
+    /* =========================================================
+     |  REACTIVATE
+     ========================================================= */
+
+    public function reactivate($id)
+    {
+        try {
+            $resident = Resident::findOrFail($id);
+
+            if (!auth()->user()->hasAccessToHostel($resident->hostel_id)) {
+                return response()->json(['success' => false, 'message' => 'No access'], 403);
+            }
+
+            if ($resident->status === 'ACTIVE') {
+                return response()->json(['success' => false, 'message' => 'Already active'], 400);
+            }
+
+            $bed = Bed::find($resident->bed_id);
+            if (!$bed || $bed->status !== 'VACANT') {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Cannot reactivate — bed is no longer vacant.',
+                ], 400);
+            }
+
+            DB::beginTransaction();
+
+            $resident->update([
+                'status'      => 'ACTIVE',
+                'vacate_date' => null,
+            ]);
+
+            $this->markBedOccupied($resident->bed_id);
+            $this->updateRoomStatus($resident->room_id);
+
+            DB::commit();
+
+            return response()->json([
+                'success' => true,
+                'message' => $resident->name . ' has been reactivated.',
+            ]);
+        } catch (\Exception $e) {
+            DB::rollBack();
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
         }
     }
 
@@ -592,263 +685,40 @@ HTML;
             if ($resident->payments()->count() > 0) {
                 return response()->json([
                     'success' => false,
-                    'message' => 'Cannot delete resident with payment history. Use "Vacate" instead.',
-                ], 422);
+                    'message' => 'Cannot delete — payment history exists. Use "Vacate" instead.',
+                ], 400);
             }
 
             DB::beginTransaction();
-            try {
-                $bedId  = $resident->bed_id;
-                $roomId = $resident->room_id;
 
-                $this->deleteFile($resident->profile_image);
-                $this->deleteFile($resident->aadhar_document);
-                $this->deleteFile($resident->application_document);
+            $bedId  = $resident->bed_id;
+            $roomId = $resident->room_id;
 
-                $resident->delete();
+            $this->deleteFile($resident->profile_image);
+            $this->deleteFile($resident->aadhar_document);
+            $this->deleteFile($resident->application_document);
 
-                $this->freeBed($bedId);
+            $resident->delete();
+
+            if ($bedId) {
+                $this->markBedVacant($bedId);
                 $this->updateRoomStatus($roomId);
-
-                DB::commit();
-
-                return response()->json([
-                    'success' => true,
-                    'message' => 'Resident deleted successfully!',
-                ]);
-            } catch (\Exception $e) {
-                DB::rollBack();
-                throw $e;
             }
-        } catch (\Exception $e) {
+
+            DB::commit();
+
             return response()->json([
-                'success' => false,
-                'message' => 'Failed to delete: ' . $e->getMessage(),
-            ], 500);
-        }
-    }
-
-    /* =========================================================
-     |  VACATE
-     ========================================================= */
-
-    public function vacate($id)
-    {
-        try {
-            $resident = Resident::findOrFail($id);
-
-            if (!auth()->user()->hasAccessToHostel($resident->hostel_id)) {
-                return response()->json(['success' => false, 'message' => 'No access'], 403);
-            }
-
-            if ($resident->status === 'VACATED') {
-                return response()->json(['success' => false, 'message' => 'Already vacated'], 422);
-            }
-
-            DB::beginTransaction();
-            try {
-                $resident->update([
-                    'status'             => 'VACATED',
-                    'vacate_date'        => now()->format('Y-m-d'),
-                    'biometric_access'   => false,
-                    'access_disabled_at' => now(),
-                ]);
-
-                $this->freeBed($resident->bed_id);
-                $this->updateRoomStatus($resident->room_id);
-
-                DB::commit();
-
-                return response()->json([
-                    'success' => true,
-                    'message' => 'Resident vacated successfully! Bed is now available.',
-                ]);
-            } catch (\Exception $e) {
-                DB::rollBack();
-                throw $e;
-            }
+                'success' => true,
+                'message' => 'Resident deleted successfully.',
+            ]);
         } catch (\Exception $e) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Failed to vacate: ' . $e->getMessage(),
-            ], 500);
+            DB::rollBack();
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
         }
     }
 
     /* =========================================================
-     |  REACTIVATE
-     ========================================================= */
-
-    public function reactivate($id)
-    {
-        try {
-            $resident = Resident::findOrFail($id);
-
-            if (!auth()->user()->hasAccessToHostel($resident->hostel_id)) {
-                return response()->json(['success' => false, 'message' => 'No access'], 403);
-            }
-
-            if ($resident->status === 'ACTIVE') {
-                return response()->json(['success' => false, 'message' => 'Already active'], 422);
-            }
-
-            $bed = Bed::find($resident->bed_id);
-            if (!$bed || $bed->status !== 'VACANT') {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Cannot reactivate — the assigned bed is no longer vacant. Please reassign.',
-                ], 422);
-            }
-
-            DB::beginTransaction();
-            try {
-                $resident->update([
-                    'status'            => 'ACTIVE',
-                    'vacate_date'       => null,
-                    'biometric_access'  => true,
-                    'access_enabled_at' => now(),
-                ]);
-
-                $this->markBedOccupied($resident->bed_id);
-                $this->updateRoomStatus($resident->room_id);
-
-                DB::commit();
-
-                return response()->json([
-                    'success' => true,
-                    'message' => 'Resident reactivated successfully!',
-                ]);
-            } catch (\Exception $e) {
-                DB::rollBack();
-                throw $e;
-            }
-        } catch (\Exception $e) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Failed to reactivate: ' . $e->getMessage(),
-            ], 500);
-        }
-    }
-
-    /* =========================================================
-     |  VACANT BEDS
-     ========================================================= */
-
-    public function getVacantBeds($roomId)
-    {
-        $room = Room::find($roomId);
-        if (!$room || !auth()->user()->hasAccessToHostel($room->hostel_id)) {
-            return response()->json(['success' => false, 'message' => 'No access'], 403);
-        }
-
-        $beds = Bed::where('room_id', $roomId)
-            ->where('status', 'VACANT')
-            ->orderBy('bed_no')
-            ->get(['id', 'bed_no', 'bed_type']);
-
-        return response()->json(['success' => true, 'beds' => $beds]);
-    }
-
-    /* =========================================================
-     |  📥 EXPORT EXCEL (CSV)
-     ========================================================= */
-
-    public function exportExcel(Request $request)
-    {
-        $residents = $this->buildFilteredQuery($request)->get();
-
-        $filename = 'residents_' . now()->format('Y-m-d_His') . '.csv';
-
-        $headers = [
-            'Content-Type'        => 'text/csv; charset=UTF-8',
-            'Content-Disposition' => "attachment; filename=\"{$filename}\"",
-            'Pragma'              => 'no-cache',
-            'Cache-Control'       => 'must-revalidate, post-check=0, pre-check=0',
-            'Expires'             => '0',
-        ];
-
-        $columns = [
-            'Resident Code', 'Employee Code', 'Name', 'Phone', 'Parent Phone',
-            'Email', 'Aadhaar No', 'Address', 'DOB', 'Joining Date', 'Vacate Date',
-            'Hostel', 'Room No', 'Bed No', 'Food Status', 'Rent Amount',
-            'Deposit Amount', 'Status', 'Biometric', 'Created At',
-        ];
-
-        $callback = function () use ($residents, $columns) {
-            $file = fopen('php://output', 'w');
-            fprintf($file, chr(0xEF) . chr(0xBB) . chr(0xBF));
-            fputcsv($file, $columns);
-
-            foreach ($residents as $r) {
-                fputcsv($file, [
-                    $r->resident_code,
-                    $r->employee_code,
-                    $r->name,
-                    $r->phone,
-                    $r->parentsphone,
-                    $r->email,
-                    $r->aadhaar_no,
-                    $r->address,
-                    $r->dob ? $r->dob->format('Y-m-d') : '',
-                    $r->joining_date ? $r->joining_date->format('Y-m-d') : '',
-                    $r->vacate_date ? $r->vacate_date->format('Y-m-d') : '',
-                    $r->hostel->hostel_name ?? '',
-                    $r->room->room_no ?? '',
-                    $r->bed->bed_no ?? '',
-                    $r->food_status === 'WITH_FOOD' ? 'With Food' : 'Without Food',
-                    $r->rent_amount,
-                    $r->deposit_amount,
-                    ucfirst(strtolower($r->status)),
-                    $r->biometric_access ? 'Yes' : 'No',
-                    $r->created_at ? $r->created_at->format('Y-m-d H:i') : '',
-                ]);
-            }
-
-            fclose($file);
-        };
-
-        return response()->stream($callback, 200, $headers);
-    }
-
-    /* =========================================================
-     |  📥 EXPORT PDF
-     ========================================================= */
-
-    public function exportPdf(Request $request)
-    {
-        $residents = $this->buildFilteredQuery($request)->get();
-
-        $filters = [
-            'status'      => $request->input('status', 'active'),
-            'hostel'      => null,
-            'food_status' => $request->input('food_status'),
-            'search'      => $request->input('search'),
-            'room_no'     => $request->input('room_no'),
-            'bed_no'      => $request->input('bed_no'),
-        ];
-
-        if ($request->filled('hostel_id')) {
-            $filters['hostel'] = Hostel::find($request->hostel_id)?->hostel_name;
-        }
-
-        $pdf = Pdf::loadView('admin.residents.pdf', [
-            'residents' => $residents,
-            'filters'   => $filters,
-            'generated' => now()->format('d M Y, h:i A'),
-        ])
-        ->setPaper('a4', 'landscape')
-        ->setOptions([
-            'isRemoteEnabled' => true,
-            'defaultFont'     => 'DejaVu Sans',
-        ]);
-
-        $filename = 'residents_' . now()->format('Y-m-d_His') . '.pdf';
-
-        return $pdf->download($filename);
-    }
-
-    /* =========================================================
-     |  🔑 REGENERATE EMPLOYEE CODE (single)
+     |  REGENERATE EMPLOYEE CODE
      ========================================================= */
 
     public function regenerateEmployeeCode($id)
@@ -860,316 +730,252 @@ HTML;
                 return response()->json(['success' => false, 'message' => 'No access'], 403);
             }
 
-            DB::beginTransaction();
-            try {
-                $newCode = $this->generateEmployeeCode($resident->hostel_id, $resident->id);
-                $newCode = $this->ensureUniqueEmployeeCode($newCode, $resident->id);
+            $code = $this->generateEmployeeCode($resident->hostel_id, $resident->id);
+            $code = $this->ensureUniqueEmployeeCode($code, $resident->id);
 
-                if ($resident->employee_code === $newCode) {
-                    DB::commit();
-                    return response()->json([
-                        'success'       => true,
-                        'message'       => 'Employee code is already up to date.',
-                        'employee_code' => $newCode,
-                    ]);
-                }
+            $resident->update(['employee_code' => $code]);
 
-                $resident->update(['employee_code' => $newCode]);
-
-                DB::commit();
-
-                return response()->json([
-                    'success'       => true,
-                    'message'       => 'Employee code regenerated: ' . $newCode,
-                    'employee_code' => $newCode,
-                ]);
-            } catch (\Exception $e) {
-                DB::rollBack();
-                throw $e;
-            }
-        } catch (\Exception $e) {
             return response()->json([
-                'success' => false,
-                'message' => 'Failed to regenerate: ' . $e->getMessage(),
-            ], 500);
+                'success'       => true,
+                'message'       => 'Employee code regenerated.',
+                'employee_code' => $code,
+            ]);
+        } catch (\Exception $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
         }
     }
 
-    /* =========================================================
-     |  🔑 REGENERATE ALL EMPLOYEE CODES
-     ========================================================= */
-
-    public function regenerateAllEmployeeCodes(Request $request)
+    public function regenerateAllEmployeeCodes()
     {
-        $user = auth()->user();
-
-        $query = Resident::query();
-        if (!$user->isAdmin()) {
-            $query->whereIn('hostel_id', $user->hostel_ids ?? []);
-        }
-        if ($request->filled('hostel_id')) {
-            $query->where('hostel_id', $request->hostel_id);
-        }
-
-        $residents = $query->get();
-        $updated = 0;
-        $failed  = [];
-
-        DB::beginTransaction();
         try {
-            foreach ($residents as $resident) {
-                try {
-                    $newCode = $this->generateEmployeeCode($resident->hostel_id, $resident->id);
-                    $newCode = $this->ensureUniqueEmployeeCode($newCode, $resident->id);
+            $residents = Resident::all();
+            $count     = 0;
 
-                    if ($resident->employee_code !== $newCode) {
-                        $resident->update(['employee_code' => $newCode]);
-                        $updated++;
-                    }
-                } catch (\Exception $e) {
-                    $failed[] = ['id' => $resident->id, 'error' => $e->getMessage()];
-                }
+            DB::beginTransaction();
+
+            foreach ($residents as $resident) {
+                $code = $this->generateEmployeeCode($resident->hostel_id, $resident->id);
+                $code = $this->ensureUniqueEmployeeCode($code, $resident->id);
+                $resident->update(['employee_code' => $code]);
+                $count++;
             }
 
             DB::commit();
 
             return response()->json([
                 'success' => true,
-                'message' => "Regenerated {$updated} employee code(s).",
-                'updated' => $updated,
-                'failed'  => $failed,
+                'message' => "Regenerated {$count} employee codes.",
             ]);
         } catch (\Exception $e) {
             DB::rollBack();
-            return response()->json([
-                'success' => false,
-                'message' => 'Bulk regeneration failed: ' . $e->getMessage(),
-            ], 500);
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
         }
     }
 
     /* =========================================================
-     |  🏠 VACANCY REPORT — JSON (AJAX)
+     |  VACANCY REPORT
      ========================================================= */
 
     public function vacancyReport(Request $request)
     {
-        $data = $this->buildVacancyData($request);
-
-        return response()->json([
-            'success' => true,
-            'rows'    => $data['rows'],
-            'summary' => $data['summary'],
-        ]);
-    }
-
-    /* =========================================================
-     |  🏠 VACANCY DATA BUILDER
-     ========================================================= */
-
-    protected function buildVacancyData(Request $request): array
-    {
         $user = auth()->user();
 
-        $hostelId = $request->input('hostel_id');
-        $roomNo   = $request->input('room_no');
-        $bedNo    = $request->input('bed_no');
-        $status   = strtoupper($request->input('status') ?? '');
-        $search   = $request->input('search');
-
-        $roomQuery = Room::with([
-            'hostel',
-            'roomType',
-            'beds' => function ($q) {
-                $q->orderByRaw('CAST(bed_no AS UNSIGNED) ASC');
-            },
-            'beds.resident' => function ($q) {
-                $q->where('status', 'ACTIVE');
-            },
-        ])->orderByRaw('CAST(room_no AS UNSIGNED) ASC');
+        $roomQuery = Room::with(['hostel', 'beds.resident'])
+            ->orderBy('hostel_id')
+            ->orderByRaw('CAST(room_no AS UNSIGNED) ASC');
 
         if (!$user->isAdmin()) {
             $roomQuery->whereIn('hostel_id', $user->hostel_ids ?? []);
         }
-        if ($hostelId) {
-            $roomQuery->where('hostel_id', $hostelId);
+
+        if ($request->filled('hostel_id')) {
+            $roomQuery->where('hostel_id', $request->hostel_id);
         }
-        if ($roomNo) {
-            $roomQuery->where('room_no', 'LIKE', "%{$roomNo}%");
-        }
-        if ($bedNo) {
-            $roomQuery->whereHas('beds', function ($q) use ($bedNo) {
-                $q->where('bed_no', 'LIKE', "%{$bedNo}%");
-            });
+
+        if ($request->filled('room_no')) {
+            $roomQuery->where('room_no', 'LIKE', '%' . $request->room_no . '%');
         }
 
         $rooms = $roomQuery->get();
 
-        $rows = [];
-        $summary = [
-            'total_rooms'      => 0,
-            'total_beds'       => 0,
-            'occupied_beds'    => 0,
-            'vacant_beds'      => 0,
-            'fully_occupied'   => 0,
-            'partial_occupied' => 0,
-            'fully_vacant'     => 0,
-            'occupancy_rate'   => 0,
-        ];
+        $rows         = [];
+        $totalRooms   = 0;
+        $totalBeds    = 0;
+        $occupiedBeds = 0;
+        $vacantBeds   = 0;
+        $fullyOccupied = 0;
+        $partialOccupied = 0;
+        $fullyVacant  = 0;
 
         foreach ($rooms as $room) {
-            $bedsArr       = [];
-            $occupiedCount = 0;
-            $vacantCount   = 0;
+            $beds = $room->beds;
 
-            foreach ($room->beds as $bed) {
-                $resident = $bed->resident;
-
-                if ($resident) {
-                    $occupiedCount++;
-                    $bedsArr[] = [
-                        'bed_id'        => $bed->id,
-                        'bed_no'        => $bed->bed_no,
-                        'bed_type'      => $bed->bed_type,
-                        'status'        => 'OCCUPIED',
-                        'resident_id'   => $resident->id,
-                        'resident_code' => $resident->resident_code,
-                        'resident_name' => $resident->name,
-                        'phone'         => $resident->phone,
-                        'joining_date'  => $resident->joining_date
-                            ? $resident->joining_date->format('d M Y')
-                            : null,
-                        'rent_amount'   => (float) $resident->rent_amount,
-                        'food_status'   => $resident->food_status,
-                    ];
-                } else {
-                    $vacantCount++;
-                    $bedsArr[] = [
-                        'bed_id'        => $bed->id,
-                        'bed_no'        => $bed->bed_no,
-                        'bed_type'      => $bed->bed_type,
-                        'status'        => 'VACANT',
-                        'resident_id'   => null,
-                        'resident_code' => null,
-                        'resident_name' => null,
-                        'phone'         => null,
-                        'joining_date'  => null,
-                        'rent_amount'   => null,
-                        'food_status'   => null,
-                    ];
-                }
+            if ($request->filled('bed_no')) {
+                $bedNo = $request->bed_no;
+                $beds = $beds->filter(function ($b) use ($bedNo) {
+                    return stripos($b->bed_no, $bedNo) !== false;
+                });
             }
 
-            $totalBeds = count($bedsArr);
-            if ($totalBeds === 0) continue;
-
-            if ($occupiedCount === 0) {
-                $roomStatus = 'VACANT';
-                $summary['fully_vacant']++;
-            } elseif ($occupiedCount >= $totalBeds) {
-                $roomStatus = 'FULL';
-                $summary['fully_occupied']++;
-            } else {
-                $roomStatus = 'PARTIAL';
-                $summary['partial_occupied']++;
+            if ($request->filled('search')) {
+                $search = strtolower($request->search);
+                $beds = $beds->filter(function ($b) use ($search) {
+                    if (!$b->resident) return false;
+                    return stripos($b->resident->name, $search) !== false
+                        || stripos($b->resident->resident_code, $search) !== false;
+                });
             }
 
-            if ($status && $status !== 'ALL' && $status !== $roomStatus) {
+            $roomTotalBeds    = $room->beds->count();
+            $roomOccupied     = $room->beds->where('status', 'OCCUPIED')->count();
+            $roomVacant       = $roomTotalBeds - $roomOccupied;
+            $roomStatus       = $roomOccupied === 0 ? 'VACANT'
+                                : ($roomVacant === 0 ? 'FULL' : 'PARTIAL');
+
+            if ($request->filled('status') && $request->status !== $roomStatus) {
                 continue;
             }
 
-            if ($search) {
-                $needle   = strtolower($search);
-                $haystack = strtolower(
-                    ($room->hostel->hostel_name ?? '') . ' ' .
-                    $room->room_no . ' ' .
-                    implode(' ', array_map(fn($b) => (string)($b['resident_name'] ?? ''), $bedsArr)) . ' ' .
-                    implode(' ', array_map(fn($b) => (string)($b['resident_code'] ?? ''), $bedsArr))
-                );
-                if (strpos($haystack, $needle) === false) {
-                    continue;
-                }
+            if ($beds->isEmpty()) {
+                continue;
+            }
+
+            $totalRooms++;
+            $totalBeds    += $roomTotalBeds;
+            $occupiedBeds += $roomOccupied;
+            $vacantBeds   += $roomVacant;
+
+            if ($roomStatus === 'FULL')    $fullyOccupied++;
+            if ($roomStatus === 'PARTIAL') $partialOccupied++;
+            if ($roomStatus === 'VACANT')  $fullyVacant++;
+
+            $bedRows = [];
+            foreach ($beds as $bed) {
+                $bedRows[] = [
+                    'bed_no'        => $bed->bed_no,
+                    'bed_type'      => $bed->bed_type,
+                    'status'        => $bed->status,
+                    'resident_name' => $bed->resident->name ?? null,
+                    'resident_code' => $bed->resident->resident_code ?? null,
+                    'phone'         => $bed->resident->phone ?? null,
+                ];
             }
 
             $rows[] = [
-                'room_id'        => $room->id,
-                'hostel_id'      => $room->hostel_id,
                 'hostel_name'    => $room->hostel->hostel_name ?? 'N/A',
                 'room_no'        => $room->room_no,
-                'room_type'      => $room->roomType->name ?? null,
-                'total_beds'     => $totalBeds,
-                'occupied_count' => $occupiedCount,
-                'vacant_count'   => $vacantCount,
                 'room_status'    => $roomStatus,
-                'beds'           => $bedsArr,
+                'total_beds'     => $roomTotalBeds,
+                'occupied_count' => $roomOccupied,
+                'vacant_count'   => $roomVacant,
+                'beds'           => $bedRows,
             ];
-
-            $summary['total_rooms']++;
-            $summary['total_beds']    += $totalBeds;
-            $summary['occupied_beds'] += $occupiedCount;
-            $summary['vacant_beds']   += $vacantCount;
         }
 
-        if ($summary['total_beds'] > 0) {
-            $summary['occupancy_rate'] = round(
-                ($summary['occupied_beds'] / $summary['total_beds']) * 100,
-                1
-            );
-        }
+        $occupancyRate = $totalBeds > 0
+            ? round(($occupiedBeds / $totalBeds) * 100, 1)
+            : 0;
 
-        return ['rows' => $rows, 'summary' => $summary];
+        return response()->json([
+            'success' => true,
+            'summary' => [
+                'total_rooms'      => $totalRooms,
+                'total_beds'       => $totalBeds,
+                'occupied_beds'    => $occupiedBeds,
+                'vacant_beds'      => $vacantBeds,
+                'fully_occupied'   => $fullyOccupied,
+                'partial_occupied' => $partialOccupied,
+                'fully_vacant'     => $fullyVacant,
+                'occupancy_rate'   => $occupancyRate,
+            ],
+            'rows' => $rows,
+        ]);
     }
 
     /* =========================================================
-     |  📥 EXPORT VACANCY EXCEL (CSV)
+     |  EXPORTS
      ========================================================= */
 
-    public function exportVacancyExcel(Request $request)
+    public function exportExcel(Request $request)
     {
-        $data    = $this->buildVacancyData($request);
-        $rows    = $data['rows'];
-        $summary = $data['summary'];
+        $residents = $this->buildFilteredQuery($request)->get();
 
-        $filename = 'vacancy-allocation_' . now()->format('Y-m-d_His') . '.csv';
+        $filename = 'residents_' . date('Ymd_His') . '.csv';
 
         $headers = [
-            'Content-Type'        => 'text/csv; charset=UTF-8',
+            'Content-Type'        => 'text/csv',
             'Content-Disposition' => "attachment; filename=\"{$filename}\"",
         ];
 
-        $callback = function () use ($rows, $summary) {
-            $out = fopen('php://output', 'w');
-            fprintf($out, chr(0xEF) . chr(0xBB) . chr(0xBF));
+        $callback = function () use ($residents) {
+            $file = fopen('php://output', 'w');
 
-            fputcsv($out, ['ROOM VACANCY & ALLOCATION REPORT']);
-            fputcsv($out, ['Generated', now()->format('d M Y, h:i A')]);
-            fputcsv($out, []);
-            fputcsv($out, ['Total Rooms',        $summary['total_rooms']]);
-            fputcsv($out, ['Total Beds',         $summary['total_beds']]);
-            fputcsv($out, ['Occupied Beds',      $summary['occupied_beds']]);
-            fputcsv($out, ['Vacant Beds',        $summary['vacant_beds']]);
-            fputcsv($out, ['Fully Occupied',     $summary['fully_occupied']]);
-            fputcsv($out, ['Partially Occupied', $summary['partial_occupied']]);
-            fputcsv($out, ['Fully Vacant',       $summary['fully_vacant']]);
-            fputcsv($out, ['Occupancy Rate',     $summary['occupancy_rate'] . '%']);
-            fputcsv($out, []);
-
-            fputcsv($out, [
-                'S.No', 'Hostel', 'Room No', 'Room Type', 'Room Status',
-                'Total Beds', 'Occupied', 'Vacant',
-                'Bed No', 'Bed Type', 'Bed Status',
-                'Resident Code', 'Resident Name', 'Phone',
-                'Joining Date', 'Rent', 'Food',
+            fputcsv($file, [
+                'Code', 'Name', 'Phone', 'Parent Phone', 'Email',
+                'Hostel', 'Room', 'Bed', 'Joining Date', 'Vacate Date',
+                'Rent', 'Deposit', 'Food', 'Status',
             ]);
 
-            $sno = 1;
-            foreach ($rows as $room) {
+            foreach ($residents as $r) {
+                fputcsv($file, [
+                    $r->resident_code,
+                    $r->name,
+                    $r->phone,
+                    $r->parentsphone,
+                    $r->email,
+                    $r->hostel->hostel_name ?? '',
+                    $r->room->room_no ?? '',
+                    $r->bed->bed_no ?? '',
+                    $r->joining_date ? $r->joining_date->format('Y-m-d') : '',
+                    $r->vacate_date ? $r->vacate_date->format('Y-m-d') : '',
+                    $r->rent_amount,
+                    $r->deposit_amount,
+                    $r->food_status,
+                    $r->status,
+                ]);
+            }
+
+            fclose($file);
+        };
+
+        return response()->stream($callback, 200, $headers);
+    }
+
+    public function exportPdf(Request $request)
+    {
+        $residents = $this->buildFilteredQuery($request)->get();
+
+        $pdf = Pdf::loadView('admin.residents.pdf', compact('residents'))
+            ->setPaper('a4', 'landscape');
+
+        return $pdf->download('residents_' . date('Ymd_His') . '.pdf');
+    }
+
+    public function exportVacancyExcel(Request $request)
+    {
+        $data = $this->vacancyReport($request)->getData(true);
+
+        $filename = 'vacancy_' . date('Ymd_His') . '.csv';
+
+        $headers = [
+            'Content-Type'        => 'text/csv',
+            'Content-Disposition' => "attachment; filename=\"{$filename}\"",
+        ];
+
+        $callback = function () use ($data) {
+            $file = fopen('php://output', 'w');
+
+            fputcsv($file, [
+                'Hostel', 'Room', 'Room Status', 'Total Beds',
+                'Occupied', 'Vacant', 'Bed', 'Bed Type', 'Bed Status',
+                'Resident', 'Resident Code', 'Phone',
+            ]);
+
+            foreach ($data['rows'] as $room) {
                 foreach ($room['beds'] as $bed) {
-                    fputcsv($out, [
-                        $sno++,
+                    fputcsv($file, [
                         $room['hostel_name'],
                         $room['room_no'],
-                        $room['room_type'] ?? '—',
                         $room['room_status'],
                         $room['total_beds'],
                         $room['occupied_count'],
@@ -1177,172 +983,120 @@ HTML;
                         $bed['bed_no'],
                         $bed['bed_type'],
                         $bed['status'],
-                        $bed['resident_code'] ?? '—',
-                        $bed['resident_name'] ?? '—',
-                        $bed['phone'] ?? '—',
-                        $bed['joining_date'] ?? '—',
-                        $bed['rent_amount'] !== null ? number_format($bed['rent_amount'], 2) : '—',
-                        $bed['food_status'] ?? '—',
+                        $bed['resident_name'] ?? '',
+                        $bed['resident_code'] ?? '',
+                        $bed['phone'] ?? '',
                     ]);
                 }
             }
 
-            fclose($out);
+            fclose($file);
         };
 
         return response()->stream($callback, 200, $headers);
     }
 
-    /* =========================================================
-     |  📥 EXPORT VACANCY PDF
-     ========================================================= */
-
     public function exportVacancyPdf(Request $request)
     {
-        $data = $this->buildVacancyData($request);
+        $data = $this->vacancyReport($request)->getData(true);
 
-        $pdf = Pdf::loadView('admin.residents.vacancy-pdf', [
-            'rows'      => $data['rows'],
-            'summary'   => $data['summary'],
-            'generated' => now()->format('d M Y, h:i A'),
-        ])
-        ->setPaper('a4', 'landscape')
-        ->setOptions([
-            'isRemoteEnabled' => true,
-            'defaultFont'     => 'DejaVu Sans',
-        ]);
+        $pdf = Pdf::loadView('admin.residents.vacancy-pdf', ['data' => $data])
+            ->setPaper('a4', 'landscape');
 
-        return $pdf->download('vacancy-allocation_' . now()->format('Y-m-d_His') . '.pdf');
-    }
-
-    /* =========================================================
-     |  AUTO-GENERATORS
-     ========================================================= */
-
-    protected function generateResidentCode(): string
-    {
-        $prefix  = 'RES-';
-        $padding = 4;
-
-        $last = Resident::where('resident_code', 'like', $prefix . '%')
-            ->orderByRaw('CAST(SUBSTRING(resident_code, ' . (strlen($prefix) + 1) . ') AS UNSIGNED) DESC')
-            ->value('resident_code');
-
-        $nextNumber = 1;
-        if ($last) {
-            $num = (int) substr($last, strlen($prefix));
-            $nextNumber = $num + 1;
-        }
-
-        $code = $prefix . str_pad($nextNumber, $padding, '0', STR_PAD_LEFT);
-
-        while (Resident::where('resident_code', $code)->exists()) {
-            $nextNumber++;
-            $code = $prefix . str_pad($nextNumber, $padding, '0', STR_PAD_LEFT);
-        }
-
-        return $code;
-    }
-
-    protected function generateEmployeeCode($hostelId, int $residentId): string
-    {
-        $prefix = 1000;
-
-        if ($hostelId) {
-            $hostel = Hostel::find($hostelId);
-            if ($hostel && $hostel->employee_code_prefix !== null && $hostel->employee_code_prefix !== '') {
-                $prefix = (int) $hostel->employee_code_prefix;
-            }
-        }
-
-        return (string) ($prefix + $residentId);
-    }
-
-    protected function ensureUniqueEmployeeCode(string $code, ?int $ignoreId = null): string
-    {
-        $check = function ($candidate) use ($ignoreId) {
-            $q = Resident::where('employee_code', $candidate);
-            if ($ignoreId) {
-                $q->where('id', '!=', $ignoreId);
-            }
-            return $q->exists();
-        };
-
-        if (!$check($code)) {
-            return $code;
-        }
-
-        $suffix = 1;
-        do {
-            $candidate = $code . '-' . $suffix;
-            $suffix++;
-        } while ($check($candidate));
-
-        return $candidate;
+        return $pdf->download('vacancy_' . date('Ymd_His') . '.pdf');
     }
 
     /* =========================================================
      |  HELPERS
      ========================================================= */
 
-    protected function saveFile($file, $prefix): string
+    protected function generateResidentCode(): string
     {
-        $uploadPath = public_path('assets/residents');
+        $last = Resident::orderBy('id', 'desc')->first();
+        $next = $last ? $last->id + 1 : 1;
 
-        if (!File::isDirectory($uploadPath)) {
-            File::makeDirectory($uploadPath, 0755, true);
+        do {
+            $code = 'RES' . str_pad($next, 5, '0', STR_PAD_LEFT);
+            $next++;
+        } while (Resident::where('resident_code', $code)->exists());
+
+        return $code;
+    }
+
+    protected function generateEmployeeCode($hostelId, $residentId): string
+    {
+        $hostel = Hostel::find($hostelId);
+        $prefix = $hostel->employee_code_prefix ?? 'PG';
+
+        return strtoupper($prefix) . str_pad($residentId, 4, '0', STR_PAD_LEFT);
+    }
+
+    protected function ensureUniqueEmployeeCode($code, $ignoreId = null): string
+    {
+        $base = $code;
+        $i = 1;
+
+        while (true) {
+            $q = Resident::where('employee_code', $code);
+            if ($ignoreId) $q->where('id', '!=', $ignoreId);
+            if (!$q->exists()) break;
+            $code = $base . '-' . $i;
+            $i++;
         }
 
-        $filename = $prefix . '_' . time() . '_' . uniqid() . '.' . $file->getClientOriginalExtension();
-        $file->move($uploadPath, $filename);
-
-        return $filename;
+        return $code;
     }
 
-    protected function deleteFile(?string $filename): void
+    protected function markBedOccupied($bedId)
     {
-        if ($filename) {
-            $path = public_path('assets/residents/' . $filename);
-            if (File::exists($path)) {
-                File::delete($path);
-            }
+        if ($bedId) {
+            Bed::where('id', $bedId)->update(['status' => 'OCCUPIED']);
         }
     }
 
-    protected function markBedOccupied($bedId): void
+    protected function markBedVacant($bedId)
     {
-        Bed::where('id', $bedId)->update(['status' => 'OCCUPIED']);
+        if ($bedId) {
+            Bed::where('id', $bedId)->update(['status' => 'VACANT']);
+        }
     }
 
-    protected function freeBed($bedId): void
+    protected function updateRoomStatus($roomId)
     {
-        Bed::where('id', $bedId)->update(['status' => 'VACANT']);
-    }
+        if (!$roomId) return;
 
-    protected function updateRoomStatus($roomId): void
-    {
-        $room = Room::find($roomId);
+        $room = Room::with('beds')->find($roomId);
         if (!$room) return;
 
-        $total    = $room->beds()->count();
-        $occupied = $room->beds()->where('status', 'OCCUPIED')->count();
+        $total    = $room->beds->count();
+        $occupied = $room->beds->where('status', 'OCCUPIED')->count();
 
-        if ($occupied === 0) {
-            $status = 'VACANT';
-        } elseif ($occupied >= $total) {
-            $status = 'FULL';
-        } else {
-            $status = 'PARTIAL';
-        }
+        $status = $occupied === 0
+            ? 'VACANT'
+            : ($occupied === $total ? 'FULL' : 'PARTIAL');
 
         $room->update(['status' => $status]);
     }
 
-    protected function disableBiometric($resident): void
+    protected function saveFile($file, $prefix): string
     {
-        $resident->update([
-            'biometric_access'   => false,
-            'access_disabled_at' => now(),
-        ]);
+        $dir = public_path('assets/residents');
+        if (!File::exists($dir)) {
+            File::makeDirectory($dir, 0755, true);
+        }
+
+        $name = $prefix . '_' . time() . '_' . uniqid() . '.' . $file->getClientOriginalExtension();
+        $file->move($dir, $name);
+
+        return $name;
+    }
+
+    protected function deleteFile($filename)
+    {
+        if (!$filename) return;
+        $path = public_path('assets/residents/' . $filename);
+        if (File::exists($path)) {
+            File::delete($path);
+        }
     }
 }

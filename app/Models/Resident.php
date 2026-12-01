@@ -37,4 +37,8 @@ class Resident extends Model
     public function bed()        { return $this->belongsTo(Bed::class); }
     public function payments()   { return $this->hasMany(Payment::class); }
     public function complaints() { return $this->hasMany(Complaint::class); }
+    public function stays()
+{
+    return $this->hasMany(ResidentStay::class);
+}
 }
