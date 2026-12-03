@@ -1,5 +1,5 @@
 
-@extends('layouts.  office')
+@extends('layouts.office')
 
 @section('content')
 
