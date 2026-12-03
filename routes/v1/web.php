@@ -15,6 +15,8 @@ use App\Http\Controllers\RoomTypeController;
 use App\Http\Controllers\SitemapController;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\BulkPaymentController;
+use App\Http\Controllers\HostelFinancialReportController;
+
 /*
 |--------------------------------------------------------------------------
 | Public / Marketing Routes
@@ -136,7 +138,7 @@ Route::middleware(['auth'])->prefix('admin')->name('admin.')->group(function () 
         Route::patch('/{id}/toggle-status', [BedController::class, 'toggleStatus'])->name('toggle-status');
     });
 
-   Route::prefix('residents')->name('residents.')->group(function () {
+    Route::prefix('residents')->name('residents.')->group(function () {
 
         // 🔑 SPECIFIC ROUTES FIRST
         Route::patch(
@@ -216,7 +218,7 @@ Route::middleware(['auth'])->prefix('admin')->name('admin.')->group(function () 
     });
 
 
-      Route::prefix('users')->name('users.')->group(function () {
+    Route::prefix('users')->name('users.')->group(function () {
         Route::get('/',                     [AdminUserController::class, 'index'])->name('index');
         Route::post('/',                    [AdminUserController::class, 'store'])->name('store');
         Route::get('/{id}',                 [AdminUserController::class, 'show'])->name('show');
@@ -225,6 +227,21 @@ Route::middleware(['auth'])->prefix('admin')->name('admin.')->group(function () 
         Route::patch('/{id}/toggle-status', [AdminUserController::class, 'toggleStatus'])->name('toggle-status');
         Route::get('/{id}/hostels',         [AdminUserController::class, 'getUserHostels'])->name('hostels');
     });
+
+    Route::get(
+        '/reports/hostel-financial',
+        [HostelFinancialReportController::class, 'index']
+    )->name('hostel-financial.index');
+
+    Route::get(
+        '/reports/hostel-financial/pdf',
+        [HostelFinancialReportController::class, 'pdf']
+    )->name('hostel-financial.pdf');
+
+    Route::get(
+        '/reports/hostel-financial/excel',
+        [HostelFinancialReportController::class, 'excel']
+    )->name('hostel-financial.excel');
 });
 
 /*
