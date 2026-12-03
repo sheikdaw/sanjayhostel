@@ -626,48 +626,86 @@ HTML;
      |  REACTIVATE
      ========================================================= */
 
-    public function reactivate($id)
-    {
-        try {
-            $resident = Resident::findOrFail($id);
+ public function reactivate($id)
+{
+    DB::beginTransaction();
 
-            if (!auth()->user()->hasAccessToHostel($resident->hostel_id)) {
-                return response()->json(['success' => false, 'message' => 'No access'], 403);
-            }
+    try {
+        $resident = Resident::where('id', $id)
+            ->lockForUpdate()
+            ->firstOrFail();
 
-            if ($resident->status === 'ACTIVE') {
-                return response()->json(['success' => false, 'message' => 'Already active'], 400);
-            }
-
-            $bed = Bed::find($resident->bed_id);
-            if (!$bed || $bed->status !== 'VACANT') {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Cannot reactivate — bed is no longer vacant.',
-                ], 400);
-            }
-
-            DB::beginTransaction();
-
-            $resident->update([
-                'status'      => 'ACTIVE',
-                'vacate_date' => null,
-            ]);
-
-            $this->markBedOccupied($resident->bed_id);
-            $this->updateRoomStatus($resident->room_id);
-
-            DB::commit();
+        // Check hostel access
+        if (!auth()->user()->hasAccessToHostel($resident->hostel_id)) {
+            DB::rollBack();
 
             return response()->json([
-                'success' => true,
-                'message' => $resident->name . ' has been reactivated.',
-            ]);
-        } catch (\Exception $e) {
-            DB::rollBack();
-            return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
+                'success' => false,
+                'message' => 'No access',
+            ], 403);
         }
+
+        // Already active check
+        if ($resident->status === 'ACTIVE') {
+            DB::rollBack();
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Resident is already active.',
+            ], 400);
+        }
+
+        // Check bed availability
+        $bed = Bed::where('id', $resident->bed_id)
+            ->lockForUpdate()
+            ->first();
+
+        if (!$bed || $bed->status !== 'VACANT') {
+            DB::rollBack();
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Cannot reactivate — bed is no longer vacant.',
+            ], 400);
+        }
+
+        // Create a new stay history when reactivating
+        $stayService = app(\App\Services\ResidentStayService::class);
+
+        $stayService->createNewStay(
+            $resident,
+            now()->toDateString()
+        );
+
+        // Update resident status
+        $resident->update([
+            'status'      => 'ACTIVE',
+            'vacate_date' => null,
+        ]);
+
+        // Update bed status
+        $this->markBedOccupied($resident->bed_id);
+
+        // Update room status
+        $this->updateRoomStatus($resident->room_id);
+
+        DB::commit();
+
+        return response()->json([
+            'success' => true,
+            'message' => $resident->name . ' has been reactivated successfully.',
+        ]);
+
+    } catch (\Throwable $e) {
+
+        DB::rollBack();
+
+        return response()->json([
+            'success' => false,
+            'message' => $e->getMessage(),
+        ], 500);
     }
+}
 
     /* =========================================================
      |  DESTROY
@@ -830,7 +868,7 @@ HTML;
             $roomOccupied     = $room->beds->where('status', 'OCCUPIED')->count();
             $roomVacant       = $roomTotalBeds - $roomOccupied;
             $roomStatus       = $roomOccupied === 0 ? 'VACANT'
-                                : ($roomVacant === 0 ? 'FULL' : 'PARTIAL');
+                : ($roomVacant === 0 ? 'FULL' : 'PARTIAL');
 
             if ($request->filled('status') && $request->status !== $roomStatus) {
                 continue;
@@ -911,9 +949,20 @@ HTML;
             $file = fopen('php://output', 'w');
 
             fputcsv($file, [
-                'Code', 'Name', 'Phone', 'Parent Phone', 'Email',
-                'Hostel', 'Room', 'Bed', 'Joining Date', 'Vacate Date',
-                'Rent', 'Deposit', 'Food', 'Status',
+                'Code',
+                'Name',
+                'Phone',
+                'Parent Phone',
+                'Email',
+                'Hostel',
+                'Room',
+                'Bed',
+                'Joining Date',
+                'Vacate Date',
+                'Rent',
+                'Deposit',
+                'Food',
+                'Status',
             ]);
 
             foreach ($residents as $r) {
@@ -966,9 +1015,18 @@ HTML;
             $file = fopen('php://output', 'w');
 
             fputcsv($file, [
-                'Hostel', 'Room', 'Room Status', 'Total Beds',
-                'Occupied', 'Vacant', 'Bed', 'Bed Type', 'Bed Status',
-                'Resident', 'Resident Code', 'Phone',
+                'Hostel',
+                'Room',
+                'Room Status',
+                'Total Beds',
+                'Occupied',
+                'Vacant',
+                'Bed',
+                'Bed Type',
+                'Bed Status',
+                'Resident',
+                'Resident Code',
+                'Phone',
             ]);
 
             foreach ($data['rows'] as $room) {

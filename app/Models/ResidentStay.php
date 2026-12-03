@@ -26,8 +26,8 @@ class ResidentStay extends Model
     }
 
     /**
-     * Is the resident eligible for rent in this calendar month?
-     * Any one day of occupancy means full month rent.
+     * Check whether a resident stayed at least one day
+     * during the selected calendar month.
      */
     public static function appliesToMonth(
         int $residentId,
@@ -38,15 +38,15 @@ class ResidentStay extends Model
 
         return self::where('resident_id', $residentId)
             ->whereDate('join_date', '<=', $end)
-            ->where(function ($q) use ($start) {
-                $q->whereNull('vacate_date')
+            ->where(function ($query) use ($start) {
+                $query->whereNull('vacate_date')
                     ->orWhereDate('vacate_date', '>=', $start);
             })
             ->exists();
     }
 
     /**
-     * Rent snapshot for the month.
+     * Get rent for the latest stay overlapping the month.
      */
     public static function rentForMonth(
         int $residentId,
@@ -58,13 +58,15 @@ class ResidentStay extends Model
 
         $stay = self::where('resident_id', $residentId)
             ->whereDate('join_date', '<=', $end)
-            ->where(function ($q) use ($start) {
-                $q->whereNull('vacate_date')
+            ->where(function ($query) use ($start) {
+                $query->whereNull('vacate_date')
                     ->orWhereDate('vacate_date', '>=', $start);
             })
             ->orderByDesc('join_date')
             ->first();
 
-        return $stay ? (float) $stay->rent_amount : $fallback;
+        return $stay
+            ? (float) $stay->rent_amount
+            : $fallback;
     }
 }
