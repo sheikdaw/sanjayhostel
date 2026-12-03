@@ -198,7 +198,9 @@
                         <span class="ol-nav-label">Occupancy Report</span>
                     </a>
 
-                    <a href="#" class="ol-nav-item">
+
+
+                    <a href="{{ route('admin.hostel-financial.index') }}" class="ol-nav-item {{ request()->routeIs('admin.hostel-financial.*') ? 'active' : '' }}">
                         <i class="bi bi-pie-chart"></i>
                         <span class="ol-nav-label">Financial Report</span>
                     </a>
