@@ -1,114 +1,125 @@
-
 <?php
 
 namespace App\Exports;
 
 use Maatwebsite\Excel\Concerns\FromArray;
 use Maatwebsite\Excel\Concerns\WithHeadings;
-use Maatwebsite\Excel\Concerns\WithTitle;
-use Maatwebsite\Excel\Concerns\ShouldAutoSize;
+use Maatwebsite\Excel\Concerns\WithStyles;
+use Maatwebsite\Excel\Concerns\WithColumnWidths;
+use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 
-class HostelFinancialReportExport implements
-    FromArray,
-    WithHeadings,
-    WithTitle,
-    ShouldAutoSize
+class HostelFinancialReportExport implements FromArray, WithHeadings, WithStyles, WithColumnWidths
 {
-    protected array $report;
+    protected $report;
+    protected $rows = [];
 
     public function __construct(array $report)
     {
         $this->report = $report;
+        $this->buildRows();
     }
 
-    public function headings(): array
+    private function buildRows()
     {
-        return [
-            'Hostel',
-            'Room',
-            'Residents',
-            'Expected Rent',
-            'Collected',
-            'Discount',
-            'Fine',
-            'Pending',
-            'Collection %',
+        foreach ($this->report['hostels'] as $hostel) {
+            foreach ($hostel['rooms'] as $room) {
+                foreach ($room['residents'] as $resident) {
+                    $this->rows[] = [
+                        $hostel['hostel_name'],
+                        $room['room_no'],
+                        $resident['code'],
+                        $resident['name'],
+                        $resident['expected'],
+                        $resident['discount'],
+                        $resident['fine'],
+                        $resident['collected'],
+                        $resident['pending'],
+                        $resident['utr_id'], // 🔑 Added UTR ID
+                    ];
+                }
+            }
+
+            // 🔑 Add a summary row for Vacant Beds per hostel
+            if (!empty($hostel['vacant_beds'])) {
+                $this->rows[] = [
+                    $hostel['hostel_name'] . ' - VACANT BEDS',
+                    '',
+                    '',
+                    $hostel['vacant_beds'],
+                    '',
+                    '',
+                    '',
+                    '',
+                    '',
+                    '',
+                ];
+            }
+
+            // Empty row for spacing between hostels
+            $this->rows[] = ['', '', '', '', '', '', '', '', '', ''];
+        }
+
+        // Append Grand Totals
+        $this->rows[] = [
+            'GRAND TOTAL',
+            '',
+            '',
+            'Total Residents: ' . $this->report['totals']['persons'],
+            $this->report['totals']['expected'],
+            $this->report['totals']['discount'],
+            $this->report['totals']['fine'],
+            $this->report['totals']['collected'],
+            $this->report['totals']['pending'],
+            '',
         ];
     }
 
     public function array(): array
     {
-        $rows = [];
-
-        foreach ($this->report['hostels'] as $hostel) {
-
-            foreach ($hostel['rooms'] as $room) {
-
-                $percentage = $room['expected'] > 0
-                    ? round(
-                        ($room['collected'] / $room['expected']) * 100,
-                        2
-                    )
-                    : 0;
-
-                $rows[] = [
-                    $hostel['hostel_name'],
-                    $room['room_no'],
-                    $room['persons'],
-                    $room['expected'],
-                    $room['collected'],
-                    $room['discount'],
-                    $room['fine'],
-                    $room['pending'],
-                    $percentage . '%',
-                ];
-            }
-
-            // Hostel subtotal
-            $rows[] = [
-                $hostel['hostel_name'] . ' - TOTAL',
-                '',
-                $hostel['persons'],
-                $hostel['expected'],
-                $hostel['collected'],
-                $hostel['discount'],
-                $hostel['fine'],
-                $hostel['pending'],
-                $hostel['expected'] > 0
-                    ? round(
-                        ($hostel['collected'] / $hostel['expected']) * 100,
-                        2
-                    ) . '%'
-                    : '0%',
-            ];
-
-            $rows[] = [];
-        }
-
-        $total = $this->report['totals'];
-
-        $rows[] = [
-            'GRAND TOTAL',
-            '',
-            $total['persons'],
-            $total['expected'],
-            $total['collected'],
-            $total['discount'],
-            $total['fine'],
-            $total['pending'],
-            $total['expected'] > 0
-                ? round(
-                    ($total['collected'] / $total['expected']) * 100,
-                    2
-                ) . '%'
-                : '0%',
-        ];
-
-        return $rows;
+        return $this->rows;
     }
 
-    public function title(): string
+    public function headings(): array
     {
-        return 'Hostel Financial Report';
+        return [
+            'Hostel Name',
+            'Room No',
+            'Resident Code',
+            'Resident Name',
+            'Expected (₹)',
+            'Discount (₹)',
+            'Fine (₹)',
+            'Collected (₹)',
+            'Pending (₹)',
+            'UTR / Transaction ID', // 🔑 Added UTR ID
+        ];
+    }
+
+    public function styles(Worksheet $sheet)
+    {
+        // Bold the heading row
+        $sheet->getStyle('1:1')->getFont()->setBold(true);
+
+        // Bold the Grand Total row
+        $highestRow = $sheet->getHighestRow();
+        $sheet->getStyle("A{$highestRow}:J{$highestRow}")->getFont()->setBold(true);
+
+        return [];
+    }
+
+    public function columnWidths(): array
+    {
+        return [
+            'A' => 30, // Hostel Name
+            'B' => 12, // Room No
+            'C' => 18, // Resident Code
+            'D' => 30, // Resident Name
+            'E' => 15, // Expected
+            'F' => 15, // Discount
+            'G' => 15, // Fine
+            'H' => 15, // Collected
+            'I' => 15, // Pending
+            'J' => 35, // UTR ID
+        ];
     }
 }
