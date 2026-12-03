@@ -90,23 +90,23 @@ class HostelFinancialReportController extends Controller
 
         /*
         |--------------------------------------------------------------------------
-        | 1. Get residents who stayed during selected month
+        | 1. Get residents who are strictly ACTIVE and have no vacate date
         |--------------------------------------------------------------------------
         */
-
         $staysQuery = ResidentStay::with([
             'resident.hostel',
             'resident.room'
         ])
         ->whereDate('join_date', '<=', $endDate)
-        ->where(function ($q) use ($startDate) {
-            $q->whereNull('vacate_date')
-              ->orWhereDate('vacate_date', '>=', $startDate);
-        })
+        // 🔑 FIX: We only want residents who are STILL active (no vacate date)
+        ->whereNull('vacate_date')
         ->whereHas('resident', function ($q) use (
             $hostelId,
             $allowedIds
         ) {
+            // 🔑 FIX: Enforce active status at the resident level as well
+            $q->where('status', 'ACTIVE');
+
             if ($hostelId !== 'all') {
                 $q->where('hostel_id', $hostelId);
             }
@@ -122,10 +122,8 @@ class HostelFinancialReportController extends Controller
         /*
         |--------------------------------------------------------------------------
         | 2. One resident should count only once in a month.
-        |    If multiple stays overlap, use the latest stay snapshot.
         |--------------------------------------------------------------------------
         */
-
         $residentStays = $stays
             ->filter(fn ($stay) => $stay->resident !== null)
             ->groupBy('resident_id')
@@ -140,7 +138,6 @@ class HostelFinancialReportController extends Controller
         | 3. Load selected month's payment records
         |--------------------------------------------------------------------------
         */
-
         $paymentsQuery = Payment::query()
             ->where('month', $date->month)
             ->where('year', $date->year);
@@ -160,7 +157,6 @@ class HostelFinancialReportController extends Controller
         | 4. Hostel / Room grouping
         |--------------------------------------------------------------------------
         */
-
         $hostelGroups = [];
 
         foreach ($residentStays as $residentId => $stay) {
@@ -211,7 +207,6 @@ class HostelFinancialReportController extends Controller
             | Expected rent
             |--------------------------------------------------------------------------
             */
-
             $expected = (float) (
                 $stay->rent_amount ?? $resident->rent_amount
             );
@@ -221,7 +216,6 @@ class HostelFinancialReportController extends Controller
             | Actual payments
             |--------------------------------------------------------------------------
             */
-
             $residentPayments = $payments->get(
                 $residentId,
                 collect()
@@ -241,7 +235,6 @@ class HostelFinancialReportController extends Controller
             | Pending calculation
             |--------------------------------------------------------------------------
             */
-
             $pending = max(
                 0,
                 round($expected + $fine - $discount - $collected, 2)
@@ -282,7 +275,6 @@ class HostelFinancialReportController extends Controller
         | 5. Sort hostel and room
         |--------------------------------------------------------------------------
         */
-
         ksort($hostelGroups);
 
         foreach ($hostelGroups as &$hostelGroup) {
@@ -330,7 +322,6 @@ class HostelFinancialReportController extends Controller
         | 6. Overall totals
         |--------------------------------------------------------------------------
         */
-
         $totals = [
             'persons' => 0,
             'expected' => 0,
