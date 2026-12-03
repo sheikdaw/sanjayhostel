@@ -1,4 +1,3 @@
-
 @extends('layouts.office')
 
 @section('content')
@@ -60,6 +59,22 @@
 .money {
     text-align: right;
     white-space: nowrap;
+}
+
+.vacant-badge {
+    display: inline-block;
+    min-width: 26px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #fef3c7;
+    color: #92400e;
+    font-weight: 700;
+    font-size: 12px;
+}
+
+.vacant-badge.zero {
+    background: #e5e7eb;
+    color: #6b7280;
 }
 
 @media(max-width:768px) {
@@ -175,7 +190,7 @@
 
         <div class="col-6 col-lg-3">
             <div class="report-stat">
-                <small>Total Residents</small>
+                <small>Active Residents</small>
                 <h3>
                     {{ number_format($report['totals']['persons']) }}
                 </h3>
@@ -217,21 +232,21 @@
 
         <div class="row g-3">
 
-            <div class="col-md-4">
+            <div class="col-md-3">
                 <small class="text-muted">Total Discount</small>
                 <h5 class="fw-bold">
                     ₹{{ number_format($report['totals']['discount'], 2) }}
                 </h5>
             </div>
 
-            <div class="col-md-4">
+            <div class="col-md-3">
                 <small class="text-muted">Total Fine</small>
                 <h5 class="fw-bold">
                     ₹{{ number_format($report['totals']['fine'], 2) }}
                 </h5>
             </div>
 
-            <div class="col-md-4">
+            <div class="col-md-3">
                 <small class="text-muted">Collection Percentage</small>
                 <h5 class="fw-bold text-primary">
                     {{ $report['totals']['expected'] > 0
@@ -241,6 +256,13 @@
                             2
                         )
                         : '0.00' }}%
+                </h5>
+            </div>
+
+            <div class="col-md-3">
+                <small class="text-muted">Vacant Beds</small>
+                <h5 class="fw-bold text-warning">
+                    {{ number_format($report['totals']['vacant_beds'] ?? 0) }}
                 </h5>
             </div>
 
@@ -267,17 +289,18 @@
 
         <div class="table-responsive">
 
-            <table class="table table-bordered table-hover">
+            <table class="table table-bordered table-hover align-middle">
 
                 <thead>
                     <tr>
                         <th>Hostel / Room</th>
-                        <th class="text-end">Persons</th>
+                        <th class="text-end">Active Persons</th>
                         <th class="text-end">Expected Rent</th>
                         <th class="text-end">Collected</th>
                         <th class="text-end">Discount</th>
                         <th class="text-end">Fine</th>
                         <th class="text-end">Pending</th>
+                        <th class="text-end">Vacant Beds</th>
                     </tr>
                 </thead>
 
@@ -321,6 +344,12 @@
                                 ₹{{ number_format($hostel['pending'], 2) }}
                             </td>
 
+                            <td class="text-end">
+                                <span class="vacant-badge {{ ($hostel['vacant_beds'] ?? 0) == 0 ? 'zero' : '' }}">
+                                    {{ $hostel['vacant_beds'] ?? 0 }}
+                                </span>
+                            </td>
+
                         </tr>
 
                         {{-- ROOM DETAILS --}}
@@ -358,6 +387,12 @@
                                     ₹{{ number_format($room['pending'], 2) }}
                                 </td>
 
+                                <td class="text-end">
+                                    <span class="vacant-badge {{ ($room['vacant_beds'] ?? 0) == 0 ? 'zero' : '' }}">
+                                        {{ $room['vacant_beds'] ?? 0 }}
+                                    </span>
+                                </td>
+
                             </tr>
 
                         @endforeach
@@ -365,7 +400,7 @@
                     @empty
 
                         <tr>
-                            <td colspan="7"
+                            <td colspan="8"
                                 class="text-center text-muted py-4">
 
                                 No financial records found
@@ -408,6 +443,10 @@
 
                             <td class="money">
                                 ₹{{ number_format($report['totals']['pending'], 2) }}
+                            </td>
+
+                            <td class="text-end">
+                                {{ number_format($report['totals']['vacant_beds'] ?? 0) }}
                             </td>
 
                         </tr>

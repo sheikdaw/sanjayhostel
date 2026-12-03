@@ -22,53 +22,62 @@ class HostelFinancialReportExport implements FromArray, WithHeadings, WithStyles
     private function buildRows()
     {
         foreach ($this->report['hostels'] as $hostel) {
+            // 🔹 Hostel Header Row
+            $this->rows[] = [
+                $hostel['hostel_name'],
+                '',
+                'Active: ' . $hostel['persons'] . ' / Vacant: ' . $hostel['vacant_beds'],
+                $hostel['expected'],
+                $hostel['collected'],
+                $hostel['discount'],
+                $hostel['fine'],
+                $hostel['pending'],
+                '',
+            ];
+
             foreach ($hostel['rooms'] as $room) {
-                foreach ($room['residents'] as $resident) {
+                // 🔹 Room Header Row
+                $this->rows[] = [
+                    '   Room ' . $room['room_no'],
+                    '',
+                    'Active: ' . $room['persons'] . ' / Vacant: ' . $room['vacant_beds'],
+                    $room['expected'],
+                    $room['collected'],
+                    $room['discount'],
+                    $room['fine'],
+                    $room['pending'],
+                    '',
+                ];
+
+                // 🔹 Bed & Resident Rows
+                foreach ($room['beds'] as $bed) {
                     $this->rows[] = [
-                        $hostel['hostel_name'],
-                        $room['room_no'],
-                        $resident['code'],
-                        $resident['name'],
-                        $resident['expected'],
-                        $resident['discount'],
-                        $resident['fine'],
-                        $resident['collected'],
-                        $resident['pending'],
-                        $resident['utr_id'], // 🔑 Added UTR ID
+                        '      Bed ' . $bed['bed_no'] . ' (' . $bed['bed_type'] . ')',
+                        $bed['code'], // Resident Code or "—"
+                        $bed['status'], // OCCUPIED or VACANT
+                        $bed['expected'],
+                        $bed['collected'],
+                        $bed['discount'],
+                        $bed['fine'],
+                        $bed['pending'],
+                        $bed['utr_id'], // UTR / Txn ID
                     ];
                 }
             }
 
-            // 🔑 Add a summary row for Vacant Beds per hostel
-            if (!empty($hostel['vacant_beds'])) {
-                $this->rows[] = [
-                    $hostel['hostel_name'] . ' - VACANT BEDS',
-                    '',
-                    '',
-                    $hostel['vacant_beds'],
-                    '',
-                    '',
-                    '',
-                    '',
-                    '',
-                    '',
-                ];
-            }
-
             // Empty row for spacing between hostels
-            $this->rows[] = ['', '', '', '', '', '', '', '', '', ''];
+            $this->rows[] = ['', '', '', '', '', '', '', '', ''];
         }
 
-        // Append Grand Totals
+        // 🔹 Grand Totals
         $this->rows[] = [
             'GRAND TOTAL',
             '',
-            '',
-            'Total Residents: ' . $this->report['totals']['persons'],
+            'Active: ' . $this->report['totals']['persons'] . ' / Vacant: ' . $this->report['totals']['vacant_beds'],
             $this->report['totals']['expected'],
+            $this->report['totals']['collected'],
             $this->report['totals']['discount'],
             $this->report['totals']['fine'],
-            $this->report['totals']['collected'],
             $this->report['totals']['pending'],
             '',
         ];
@@ -82,16 +91,15 @@ class HostelFinancialReportExport implements FromArray, WithHeadings, WithStyles
     public function headings(): array
     {
         return [
-            'Hostel Name',
-            'Room No',
+            'Hostel / Room / Bed',
             'Resident Code',
-            'Resident Name',
+            'Status',
             'Expected (₹)',
+            'Collected (₹)',
             'Discount (₹)',
             'Fine (₹)',
-            'Collected (₹)',
             'Pending (₹)',
-            'UTR / Transaction ID', // 🔑 Added UTR ID
+            'UTR / Transaction ID',
         ];
     }
 
@@ -102,7 +110,7 @@ class HostelFinancialReportExport implements FromArray, WithHeadings, WithStyles
 
         // Bold the Grand Total row
         $highestRow = $sheet->getHighestRow();
-        $sheet->getStyle("A{$highestRow}:J{$highestRow}")->getFont()->setBold(true);
+        $sheet->getStyle("A{$highestRow}:I{$highestRow}")->getFont()->setBold(true);
 
         return [];
     }
@@ -110,16 +118,15 @@ class HostelFinancialReportExport implements FromArray, WithHeadings, WithStyles
     public function columnWidths(): array
     {
         return [
-            'A' => 30, // Hostel Name
-            'B' => 12, // Room No
-            'C' => 18, // Resident Code
-            'D' => 30, // Resident Name
-            'E' => 15, // Expected
+            'A' => 35, // Hostel / Room / Bed
+            'B' => 18, // Resident Code
+            'C' => 15, // Status
+            'D' => 15, // Expected
+            'E' => 15, // Collected
             'F' => 15, // Discount
             'G' => 15, // Fine
-            'H' => 15, // Collected
-            'I' => 15, // Pending
-            'J' => 35, // UTR ID
+            'H' => 15, // Pending
+            'I' => 35, // UTR ID
         ];
     }
 }

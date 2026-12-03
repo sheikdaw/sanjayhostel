@@ -4,31 +4,27 @@ namespace App\Http\Controllers;
 
 use App\Http\Controllers\Controller;
 use App\Models\Hostel;
+use App\Models\Room;
+use App\Models\Resident;
 use App\Models\ResidentStay;
 use App\Models\Payment;
-use App\Models\Bed; // 🔑 Added for Vacant Beds
 use Barryvdh\DomPDF\Facade\Pdf;
 use Maatwebsite\Excel\Facades\Excel;
 use App\Exports\HostelFinancialReportExport;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 use Carbon\Carbon;
 
 class HostelFinancialReportController extends Controller
 {
-    /**
-     * Main report page
-     */
+    /* =========================================================
+     |  INDEX
+     ========================================================= */
     public function index(Request $request)
     {
         $user = auth()->user();
-
         abort_unless($user, 403);
 
-        $isAdmin = method_exists($user, 'isAdmin')
-            ? $user->isAdmin()
-            : false;
-
+        $isAdmin = method_exists($user, 'isAdmin') ? $user->isAdmin() : false;
         $allowedIds = $isAdmin
             ? null
             : (is_array($user->hostel_ids ?? null)
@@ -36,19 +32,17 @@ class HostelFinancialReportController extends Controller
                 : (array) ($user->hostel_ids ?? []));
 
         $hostelsQuery = Hostel::query()->orderBy('hostel_name');
-
         if (!$isAdmin) {
             $hostelsQuery->whereIn('id', $allowedIds ?: [0]);
         }
-
         $hostels = $hostelsQuery->get();
 
         $validated = $request->validate([
-            'month' => 'nullable|date_format:Y-m',
-            'hostel_id' => 'nullable|integer',
+            'month'     => 'nullable|date_format:Y-m',
+            'hostel_id' => 'nullable',
         ]);
 
-        $month = $validated['month'] ?? now()->format('Y-m');
+        $month    = $validated['month'] ?? now()->format('Y-m');
         $hostelId = $validated['hostel_id'] ?? 'all';
 
         if ($hostelId !== 'all' && $hostelId !== null) {
@@ -62,32 +56,32 @@ class HostelFinancialReportController extends Controller
         $report = $this->generateReport($month, $hostelId, $allowedIds);
 
         return view('admin.reports.hostel-financial', [
-            'hostels' => $hostels,
-            'report' => $report,
-            'selectedMonth' => $month,
+            'hostels'        => $hostels,
+            'report'         => $report,
+            'selectedMonth'  => $month,
             'selectedHostel' => $hostelId,
         ]);
     }
 
-    /**
-     * Generate hostel and room wise report
-     */
+    /* =========================================================
+     |  GENERATE REPORT (hostel → room → bed)
+     ========================================================= */
     private function generateReport(
         string $month,
         $hostelId = 'all',
         ?array $allowedIds = null
     ): array {
 
-        $date = Carbon::createFromFormat('Y-m', $month);
-        $startDate = $date->copy()->startOfMonth();
-        $endDate = $date->copy()->endOfMonth();
+        $date      = Carbon::createFromFormat('Y-m', $month);
+        $startDate = $date->copy()->startOfMonth()->toDateString();
+        $endDate   = $date->copy()->endOfMonth()->toDateString();
 
         /*
-        |--------------------------------------------------------------------------
-        | 1. Get residents who stayed during selected month
-        |--------------------------------------------------------------------------
+        |------------------------------------------------------------------
+        | 1. Fetch ACTIVE stays for the month
+        |------------------------------------------------------------------
         */
-        $staysQuery = ResidentStay::with(['resident.hostel', 'resident.room'])
+        $staysQuery = ResidentStay::with(['resident'])
             ->whereDate('join_date', '<=', $endDate)
             ->where(function ($q) use ($startDate) {
                 $q->whereNull('vacate_date')
@@ -101,23 +95,21 @@ class HostelFinancialReportController extends Controller
                     $q->whereIn('hostel_id', $allowedIds ?: [0]);
                 }
             })
-            ->orderBy('join_date');
+            ->orderByDesc('join_date');
 
         $stays = $staysQuery->get();
 
-        $residentStays = $stays
-            ->filter(fn ($stay) => $stay->resident !== null)
-            ->groupBy('resident_id')
-            ->map(function ($items) {
-                return $items->sortByDesc('join_date')->first();
-            });
+        // Map resident_id => stay (latest stay per resident)
+        $residentStays = $stays->groupBy('resident_id')->map(function ($items) {
+            return $items->sortByDesc('join_date')->first();
+        });
 
         $residentIds = $residentStays->keys()->all();
 
         /*
-        |--------------------------------------------------------------------------
-        | 2. Load selected month's payment records
-        |--------------------------------------------------------------------------
+        |------------------------------------------------------------------
+        | 2. Payments for selected month
+        |------------------------------------------------------------------
         */
         $paymentsQuery = Payment::query()
             ->where('month', $date->month)
@@ -132,195 +124,228 @@ class HostelFinancialReportController extends Controller
         $payments = $paymentsQuery->get()->groupBy('resident_id');
 
         /*
-        |--------------------------------------------------------------------------
-        | 3. Fetch Vacant Beds per Hostel
-        |--------------------------------------------------------------------------
+        |------------------------------------------------------------------
+        | 3. Map occupied beds (bed_id => resident)
+        |------------------------------------------------------------------
         */
-        $vacantBedsQuery = Bed::join('rooms', 'beds.room_id', '=', 'rooms.id')
-            ->join('hostels', 'rooms.hostel_id', '=', 'hostels.id')
-            ->where('beds.status', 'VACANT')
-            ->select('hostels.id as hostel_id', 'rooms.room_no', 'beds.bed_no');
-
-        if ($hostelId !== 'all') {
-            $vacantBedsQuery->where('hostels.id', $hostelId);
-        }
-        if ($allowedIds !== null) {
-            $vacantBedsQuery->whereIn('hostels.id', $allowedIds ?: [0]);
-        }
-
-        $vacantBeds = $vacantBedsQuery->get()->groupBy('hostel_id');
-
-        /*
-        |--------------------------------------------------------------------------
-        | 4. Hostel / Room grouping
-        |--------------------------------------------------------------------------
-        */
-        $hostelGroups = [];
+        $occupiedBedsMap = [];
 
         foreach ($residentStays as $residentId => $stay) {
             $resident = $stay->resident;
-
-            if (!$resident || !$resident->hostel) {
-                continue;
+            if ($resident && $resident->bed_id) {
+                // If multiple residents claim the same bed, latest join_date wins
+                $occupiedBedsMap[$resident->bed_id] = $resident;
             }
-
-            $hostel = $resident->hostel;
-            $room = $resident->room;
-            $hostelKey = $hostel->id;
-            $roomKey = $room->id ?? 0;
-
-            if (!isset($hostelGroups[$hostelKey])) {
-                $hostelGroups[$hostelKey] = [
-                    'hostel_id' => $hostel->id,
-                    'hostel_name' => $hostel->hostel_name,
-                    'hostel_code' => $hostel->hostel_code,
-                    'persons' => 0,
-                    'expected' => 0,
-                    'collected' => 0,
-                    'discount' => 0,
-                    'fine' => 0,
-                    'pending' => 0,
-                    'rooms' => [],
-                    'vacant_beds' => $vacantBeds->get($hostel->id, collect())->map(function($b) {
-                        return "R{$b->room_no}-{$b->bed_no}";
-                    })->implode(', '),
-                ];
-            }
-
-            if (!isset($hostelGroups[$hostelKey]['rooms'][$roomKey])) {
-                $hostelGroups[$hostelKey]['rooms'][$roomKey] = [
-                    'room_id' => $room?->id,
-                    'room_no' => $room?->room_no ?? 'Unassigned',
-                    'persons' => 0,
-                    'expected' => 0,
-                    'collected' => 0,
-                    'discount' => 0,
-                    'fine' => 0,
-                    'pending' => 0,
-                    'residents' => [],
-                ];
-            }
-
-            $expected = (float) ($stay->rent_amount ?? $resident->rent_amount);
-            $residentPayments = $payments->get($residentId, collect());
-
-            $collected = (float) $residentPayments->sum(
-                fn ($p) => (float) $p->cash_paid_amount + (float) $p->upi_paid_amount
-            );
-
-            $discount = (float) $residentPayments->sum('discount_amount');
-            $fine = (float) $residentPayments->sum('fine_amount');
-
-            // 🔑 Extract UTR / Transaction ID (Joins multiple if they exist)
-            $utrIds = $residentPayments->pluck('transaction_id')->filter()->unique()->implode(', ');
-
-            $pending = max(0, round($expected + $fine - $discount - $collected, 2));
-
-            $expected = round($expected, 2);
-            $collected = round($collected, 2);
-            $discount = round($discount, 2);
-            $fine = round($fine, 2);
-
-            $hostelGroups[$hostelKey]['persons']++;
-            $hostelGroups[$hostelKey]['expected'] += $expected;
-            $hostelGroups[$hostelKey]['collected'] += $collected;
-            $hostelGroups[$hostelKey]['discount'] += $discount;
-            $hostelGroups[$hostelKey]['fine'] += $fine;
-            $hostelGroups[$hostelKey]['pending'] += $pending;
-
-            $hostelGroups[$hostelKey]['rooms'][$roomKey]['persons']++;
-            $hostelGroups[$hostelKey]['rooms'][$roomKey]['expected'] += $expected;
-            $hostelGroups[$hostelKey]['rooms'][$roomKey]['collected'] += $collected;
-            $hostelGroups[$hostelKey]['rooms'][$roomKey]['discount'] += $discount;
-            $hostelGroups[$hostelKey]['rooms'][$roomKey]['fine'] += $fine;
-            $hostelGroups[$hostelKey]['rooms'][$roomKey]['pending'] += $pending;
-
-            $hostelGroups[$hostelKey]['rooms'][$roomKey]['residents'][] = [
-                'name' => $resident->name,
-                'code' => $resident->resident_code,
-                'expected' => $expected,
-                'collected' => $collected,
-                'discount' => $discount,
-                'fine' => $fine,
-                'pending' => $pending,
-                'utr_id' => $utrIds ?: '-', // 🔑 Added UTR ID
-            ];
         }
 
         /*
-        |--------------------------------------------------------------------------
-        | 5. Sort hostel and room
-        |--------------------------------------------------------------------------
+        |------------------------------------------------------------------
+        | 4. Load ALL rooms with beds (scoped to hostel)
+        |------------------------------------------------------------------
+        */
+        $roomsQuery = Room::with([
+                'hostel',
+                'beds' => function ($q) {
+                    $q->orderByRaw('CAST(bed_no AS UNSIGNED) ASC');
+                }
+            ])
+            ->whereHas('hostel', function ($q) use ($hostelId, $allowedIds) {
+                if ($hostelId !== 'all') {
+                    $q->where('id', $hostelId);
+                }
+                if ($allowedIds !== null) {
+                    $q->whereIn('id', $allowedIds ?: [0]);
+                }
+            })
+            ->orderBy('hostel_id')
+            ->orderByRaw('CAST(room_no AS UNSIGNED) ASC');
+
+        $rooms = $roomsQuery->get();
+
+        /*
+        |------------------------------------------------------------------
+        | 5. Build Structure
+        |------------------------------------------------------------------
+        */
+        $hostelGroups = [];
+
+        foreach ($rooms as $room) {
+            $hostel = $room->hostel;
+            if (!$hostel) continue;
+
+            $hostelKey = $hostel->id;
+            $roomKey   = $room->id;
+
+            if (!isset($hostelGroups[$hostelKey])) {
+                $hostelGroups[$hostelKey] = [
+                    'hostel_id'   => $hostel->id,
+                    'hostel_name' => $hostel->hostel_name,
+                    'hostel_code' => $hostel->hostel_code,
+                    'persons'     => 0,
+                    'expected'    => 0,
+                    'collected'   => 0,
+                    'discount'    => 0,
+                    'fine'        => 0,
+                    'pending'     => 0,
+                    'vacant_beds' => 0,
+                    'rooms'       => [],
+                ];
+            }
+
+            $roomData = [
+                'room_id'     => $room->id,
+                'room_no'     => $room->room_no,
+                'persons'     => 0,
+                'expected'    => 0,
+                'collected'   => 0,
+                'discount'    => 0,
+                'fine'        => 0,
+                'pending'     => 0,
+                'vacant_beds' => 0,
+                'beds'        => [],
+            ];
+
+            foreach ($room->beds as $bed) {
+                // Check our custom map instead of using bed->resident
+                $resident = $occupiedBedsMap[$bed->id] ?? null;
+
+                $bedRow = [
+                    'bed_no'      => $bed->bed_no,
+                    'bed_type'    => $bed->bed_type,
+                    'status'      => $resident ? 'OCCUPIED' : 'VACANT',
+                    'name'        => $resident ? $resident->name : '—',
+                    'code'        => $resident ? $resident->resident_code : '—',
+                    'expected'    => 0,
+                    'collected'   => 0,
+                    'discount'    => 0,
+                    'fine'        => 0,
+                    'pending'     => 0,
+                    'utr_id'      => '—',
+                    'resident_id' => $resident ? $resident->id : null,
+                ];
+
+                if ($resident) {
+                    $stay     = $residentStays->get($resident->id);
+                    $expected = (float) ($stay->rent_amount ?? $resident->rent_amount ?? 0);
+
+                    $residentPayments = $payments->get($resident->id, collect());
+
+                    $collected = (float) $residentPayments->sum(
+                        fn ($p) => (float) $p->cash_paid_amount + (float) $p->upi_paid_amount
+                    );
+                    $discount = (float) $residentPayments->sum('discount_amount');
+                    $fine     = (float) $residentPayments->sum('fine_amount');
+                    $utrIds   = $residentPayments->pluck('transaction_id')->filter()->unique()->implode(', ');
+                    $pending  = max(0, round($expected + $fine - $discount - $collected, 2));
+
+                    $bedRow['expected']  = round($expected, 2);
+                    $bedRow['collected'] = round($collected, 2);
+                    $bedRow['discount']  = round($discount, 2);
+                    $bedRow['fine']      = round($fine, 2);
+                    $bedRow['pending']   = $pending;
+                    $bedRow['utr_id']    = $utrIds ?: '—';
+
+                    $roomData['persons']++;
+                    $roomData['expected']  += $bedRow['expected'];
+                    $roomData['collected'] += $bedRow['collected'];
+                    $roomData['discount']  += $bedRow['discount'];
+                    $roomData['fine']      += $bedRow['fine'];
+                    $roomData['pending']   += $bedRow['pending'];
+                } else {
+                    $roomData['vacant_beds']++;
+                }
+
+                $roomData['beds'][] = $bedRow;
+            }
+
+            foreach (['expected', 'collected', 'discount', 'fine', 'pending'] as $f) {
+                $roomData[$f] = round($roomData[$f], 2);
+            }
+
+            $hostelGroups[$hostelKey]['persons']     += $roomData['persons'];
+            $hostelGroups[$hostelKey]['expected']    += $roomData['expected'];
+            $hostelGroups[$hostelKey]['collected']   += $roomData['collected'];
+            $hostelGroups[$hostelKey]['discount']    += $roomData['discount'];
+            $hostelGroups[$hostelKey]['fine']        += $roomData['fine'];
+            $hostelGroups[$hostelKey]['pending']     += $roomData['pending'];
+            $hostelGroups[$hostelKey]['vacant_beds'] += $roomData['vacant_beds'];
+
+            $hostelGroups[$hostelKey]['rooms'][$roomKey] = $roomData;
+        }
+
+        /*
+        |------------------------------------------------------------------
+        | 6. Sort + round hostel totals
+        |------------------------------------------------------------------
         */
         ksort($hostelGroups);
 
         foreach ($hostelGroups as &$hostelGroup) {
             ksort($hostelGroup['rooms']);
 
-            foreach ($hostelGroup['rooms'] as &$roomGroup) {
-                foreach (['expected', 'collected', 'discount', 'fine', 'pending'] as $field) {
-                    $roomGroup[$field] = round($roomGroup[$field], 2);
-                }
-                usort($roomGroup['residents'], fn ($a, $b) => strcmp($a['name'], $b['name']));
-            }
-            unset($roomGroup);
-
-            foreach (['expected', 'collected', 'discount', 'fine', 'pending'] as $field) {
-                $hostelGroup[$field] = round($hostelGroup[$field], 2);
+            foreach (['expected', 'collected', 'discount', 'fine', 'pending'] as $f) {
+                $hostelGroup[$f] = round($hostelGroup[$f], 2);
             }
         }
         unset($hostelGroup);
 
         /*
-        |--------------------------------------------------------------------------
-        | 6. Overall totals
-        |--------------------------------------------------------------------------
+        |------------------------------------------------------------------
+        | 7. Grand totals
+        |------------------------------------------------------------------
         */
         $totals = [
-            'persons' => 0,
-            'expected' => 0,
-            'collected' => 0,
-            'discount' => 0,
-            'fine' => 0,
-            'pending' => 0,
+            'persons'     => 0,
+            'expected'    => 0,
+            'collected'   => 0,
+            'discount'    => 0,
+            'fine'        => 0,
+            'pending'     => 0,
+            'vacant_beds' => 0,
         ];
 
         foreach ($hostelGroups as $group) {
             foreach ($totals as $key => $value) {
-                $totals[$key] += $group[$key];
+                $totals[$key] += $group[$key] ?? 0;
             }
         }
 
-        foreach (['expected', 'collected', 'discount', 'fine', 'pending'] as $key) {
-            $totals[$key] = round($totals[$key], 2);
+        foreach (['expected', 'collected', 'discount', 'fine', 'pending'] as $k) {
+            $totals[$k] = round($totals[$k], 2);
         }
 
         return [
-            'month' => $date->format('F Y'),
+            'month'       => $date->format('F Y'),
             'month_value' => $month,
-            'hostels' => array_values($hostelGroups),
-            'totals' => $totals,
+            'hostels'     => array_values($hostelGroups),
+            'totals'      => $totals,
         ];
     }
 
-    /**
-     * PDF Download
-     */
+    /* =========================================================
+     |  PDF DOWNLOAD
+     ========================================================= */
     public function pdf(Request $request)
     {
         $validated = $request->validate([
-            'month' => 'required|date_format:Y-m',
-            'hostel_id' => 'nullable|integer',
+            'month'     => 'required|date_format:Y-m',
+            'hostel_id' => 'nullable',
         ]);
 
-        $user = auth()->user();
-        $isAdmin = method_exists($user, 'isAdmin') ? $user->isAdmin() : false;
-        $allowedIds = $isAdmin ? null : (is_array($user->hostel_ids ?? null) ? $user->hostel_ids : (array) ($user->hostel_ids ?? []));
-        $hostelId = $request->input('hostel_id', 'all');
+        $user       = auth()->user();
+        $isAdmin    = method_exists($user, 'isAdmin') ? $user->isAdmin() : false;
+        $allowedIds = $isAdmin
+            ? null
+            : (is_array($user->hostel_ids ?? null)
+                ? $user->hostel_ids
+                : (array) ($user->hostel_ids ?? []));
+        $hostelId   = $request->input('hostel_id', 'all');
 
         if ($hostelId !== 'all') {
             abort_unless(
-                Hostel::whereIn('id', $allowedIds ?? Hostel::pluck('id')->all())->whereKey($hostelId)->exists(),
+                Hostel::whereIn('id', $allowedIds ?? Hostel::pluck('id')->all())
+                    ->whereKey($hostelId)
+                    ->exists(),
                 403
             );
         }
@@ -333,24 +358,30 @@ class HostelFinancialReportController extends Controller
         return $pdf->download('hostel-financial-' . $validated['month'] . '.pdf');
     }
 
-    /**
-     * Excel Download
-     */
+    /* =========================================================
+     |  EXCEL DOWNLOAD
+     ========================================================= */
     public function excel(Request $request)
     {
         $validated = $request->validate([
-            'month' => 'required|date_format:Y-m',
-            'hostel_id' => 'nullable|integer',
+            'month'     => 'required|date_format:Y-m',
+            'hostel_id' => 'nullable',
         ]);
 
-        $user = auth()->user();
-        $isAdmin = method_exists($user, 'isAdmin') ? $user->isAdmin() : false;
-        $allowedIds = $isAdmin ? null : (is_array($user->hostel_ids ?? null) ? $user->hostel_ids : (array) ($user->hostel_ids ?? []));
-        $hostelId = $request->input('hostel_id', 'all');
+        $user       = auth()->user();
+        $isAdmin    = method_exists($user, 'isAdmin') ? $user->isAdmin() : false;
+        $allowedIds = $isAdmin
+            ? null
+            : (is_array($user->hostel_ids ?? null)
+                ? $user->hostel_ids
+                : (array) ($user->hostel_ids ?? []));
+        $hostelId   = $request->input('hostel_id', 'all');
 
         if ($hostelId !== 'all') {
             abort_unless(
-                Hostel::whereIn('id', $allowedIds ?? Hostel::pluck('id')->all())->whereKey($hostelId)->exists(),
+                Hostel::whereIn('id', $allowedIds ?? Hostel::pluck('id')->all())
+                    ->whereKey($hostelId)
+                    ->exists(),
                 403
             );
         }

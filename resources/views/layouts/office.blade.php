@@ -159,6 +159,11 @@
                         <i class="bi bi-door-open"></i>
                         <span class="ol-nav-label">beds</span>
                     </a>
+ <a href="{{ route('admin.users.index') }}"
+                        class="ol-nav-item {{ request()->routeIs('admin.beusersds.*') ? 'active' : '' }}">
+                        <i class="bi bi-door-open"></i>
+                        <span class="ol-nav-label">users</span>
+                    </a>
 
 
 
