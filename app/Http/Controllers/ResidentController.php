@@ -626,86 +626,85 @@ HTML;
      |  REACTIVATE
      ========================================================= */
 
- public function reactivate($id)
-{
-    DB::beginTransaction();
+    public function reactivate($id)
+    {
+        DB::beginTransaction();
 
-    try {
-        $resident = Resident::where('id', $id)
-            ->lockForUpdate()
-            ->firstOrFail();
+        try {
+            $resident = Resident::where('id', $id)
+                ->lockForUpdate()
+                ->firstOrFail();
 
-        // Check hostel access
-        if (!auth()->user()->hasAccessToHostel($resident->hostel_id)) {
+            // Check hostel access
+            if (!auth()->user()->hasAccessToHostel($resident->hostel_id)) {
+                DB::rollBack();
+
+                return response()->json([
+                    'success' => false,
+                    'message' => 'No access',
+                ], 403);
+            }
+
+            // Already active check
+            if ($resident->status === 'ACTIVE') {
+                DB::rollBack();
+
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Resident is already active.',
+                ], 400);
+            }
+
+            // Check bed availability
+            $bed = Bed::where('id', $resident->bed_id)
+                ->lockForUpdate()
+                ->first();
+
+            if (!$bed || $bed->status !== 'VACANT') {
+                DB::rollBack();
+
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Cannot reactivate — bed is no longer vacant.',
+                ], 400);
+            }
+
+            // Create a new stay history when reactivating
+            $stayService = app(\App\Services\ResidentStayService::class);
+
+            $stayService->createNewStay(
+                $resident,
+                now()->toDateString()
+            );
+
+            // Update resident status
+            $resident->update([
+                'status'      => 'ACTIVE',
+                'vacate_date' => null,
+            ]);
+
+            // Update bed status
+            $this->markBedOccupied($resident->bed_id);
+
+            // Update room status
+            $this->updateRoomStatus($resident->room_id);
+
+            DB::commit();
+
+            return response()->json([
+                'success' => true,
+                'message' => $resident->name . ' has been reactivated successfully.',
+            ]);
+        } catch (\Throwable $e) {
+
             DB::rollBack();
 
             return response()->json([
                 'success' => false,
-                'message' => 'No access',
-            ], 403);
+                'message' => $e->getMessage(),
+            ], 500);
         }
-
-        // Already active check
-        if ($resident->status === 'ACTIVE') {
-            DB::rollBack();
-
-            return response()->json([
-                'success' => false,
-                'message' => 'Resident is already active.',
-            ], 400);
-        }
-
-        // Check bed availability
-        $bed = Bed::where('id', $resident->bed_id)
-            ->lockForUpdate()
-            ->first();
-
-        if (!$bed || $bed->status !== 'VACANT') {
-            DB::rollBack();
-
-            return response()->json([
-                'success' => false,
-                'message' => 'Cannot reactivate — bed is no longer vacant.',
-            ], 400);
-        }
-
-        // Create a new stay history when reactivating
-        $stayService = app(\App\Services\ResidentStayService::class);
-
-        $stayService->createNewStay(
-            $resident,
-            now()->toDateString()
-        );
-
-        // Update resident status
-        $resident->update([
-            'status'      => 'ACTIVE',
-            'vacate_date' => null,
-        ]);
-
-        // Update bed status
-        $this->markBedOccupied($resident->bed_id);
-
-        // Update room status
-        $this->updateRoomStatus($resident->room_id);
-
-        DB::commit();
-
-        return response()->json([
-            'success' => true,
-            'message' => $resident->name . ' has been reactivated successfully.',
-        ]);
-
-    } catch (\Throwable $e) {
-
-        DB::rollBack();
-
-        return response()->json([
-            'success' => false,
-            'message' => $e->getMessage(),
-        ], 500);
     }
-}
 
     /* =========================================================
      |  DESTROY
@@ -1083,12 +1082,11 @@ HTML;
 
     protected function generateEmployeeCode($hostelId, $residentId): string
     {
-        $hostel = Hostel::find($hostelId);
-        $prefix = $hostel->employee_code_prefix ?? 'PG';
+        $hostel = Hostel::findOrFail($hostelId);
+        $prefix = $hostel->employee_code_prefix ?? 0;
 
-        return strtoupper($prefix) . str_pad($residentId, 4, '0', STR_PAD_LEFT);
+        return (string) ((int) $prefix + (int) $residentId);
     }
-
     protected function ensureUniqueEmployeeCode($code, $ignoreId = null): string
     {
         $base = $code;

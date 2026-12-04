@@ -85,7 +85,7 @@ class HostelFinancialReportController extends Controller
             ->whereDate('join_date', '<=', $endDate)
             ->where(function ($q) use ($startDate) {
                 $q->whereNull('vacate_date')
-                  ->orWhereDate('vacate_date', '>=', $startDate);
+                    ->orWhereDate('vacate_date', '>=', $startDate);
             })
             ->whereHas('resident', function ($q) use ($hostelId, $allowedIds) {
                 if ($hostelId !== 'all') {
@@ -144,11 +144,11 @@ class HostelFinancialReportController extends Controller
         |------------------------------------------------------------------
         */
         $roomsQuery = Room::with([
-                'hostel',
-                'beds' => function ($q) {
-                    $q->orderByRaw('CAST(bed_no AS UNSIGNED) ASC');
-                }
-            ])
+            'hostel',
+            'beds' => function ($q) {
+                $q->orderByRaw('CAST(bed_no AS UNSIGNED) ASC');
+            }
+        ])
             ->whereHas('hostel', function ($q) use ($hostelId, $allowedIds) {
                 if ($hostelId !== 'all') {
                     $q->where('id', $hostelId);
@@ -210,18 +210,23 @@ class HostelFinancialReportController extends Controller
                 $resident = $occupiedBedsMap[$bed->id] ?? null;
 
                 $bedRow = [
-                    'bed_no'      => $bed->bed_no,
-                    'bed_type'    => $bed->bed_type,
-                    'status'      => $resident ? 'OCCUPIED' : 'VACANT',
-                    'name'        => $resident ? $resident->name : '—',
-                    'code'        => $resident ? $resident->resident_code : '—',
-                    'expected'    => 0,
-                    'collected'   => 0,
-                    'discount'    => 0,
-                    'fine'        => 0,
-                    'pending'     => 0,
-                    'utr_id'      => '—',
-                    'resident_id' => $resident ? $resident->id : null,
+                    'bed_no'        => $bed->bed_no,
+                    'bed_type'      => $bed->bed_type,
+                    'status'        => $resident ? 'OCCUPIED' : 'VACANT',
+
+                    'name'          => $resident ? $resident->name : '—',
+
+                    'employee_code' => $resident ? $resident->employee_code : '—',
+
+                    'code'          => $resident ? $resident->resident_code : '—',
+
+                    'expected'      => 0,
+                    'collected'     => 0,
+                    'discount'      => 0,
+                    'fine'          => 0,
+                    'pending'       => 0,
+                    'utr_id'        => '—',
+                    'resident_id'   => $resident ? $resident->id : null,
                 ];
 
                 if ($resident) {
@@ -231,7 +236,7 @@ class HostelFinancialReportController extends Controller
                     $residentPayments = $payments->get($resident->id, collect());
 
                     $collected = (float) $residentPayments->sum(
-                        fn ($p) => (float) $p->cash_paid_amount + (float) $p->upi_paid_amount
+                        fn($p) => (float) $p->cash_paid_amount + (float) $p->upi_paid_amount
                     );
                     $discount = (float) $residentPayments->sum('discount_amount');
                     $fine     = (float) $residentPayments->sum('fine_amount');
