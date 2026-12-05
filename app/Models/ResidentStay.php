@@ -63,10 +63,11 @@ class ResidentStay extends Model
                     ->orWhereDate('vacate_date', '>=', $start);
             })
             ->orderByDesc('join_date')
+            ->orderByDesc('id')
             ->first();
 
         return $stay
             ? (float) $stay->rent_amount
-            : $fallback;
+            : 0.0;
     }
 }

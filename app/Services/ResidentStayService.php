@@ -14,6 +14,8 @@ class ResidentStayService
     {
         return DB::transaction(function () use ($resident) {
 
+            $resident = Resident::whereKey($resident->id)->lockForUpdate()->firstOrFail();
+
             $existing = ResidentStay::where('resident_id', $resident->id)
                 ->lockForUpdate()
                 ->exists();
@@ -44,10 +46,12 @@ class ResidentStayService
 
         return DB::transaction(function () use ($resident, $vacateDate) {
 
+            $resident = Resident::whereKey($resident->id)->lockForUpdate()->firstOrFail();
+
             $stay = ResidentStay::where('resident_id', $resident->id)
                 ->whereNull('vacate_date')
                 ->lockForUpdate()
-                ->latest('join_date')
+                ->latest('join_date')->orderByDesc('id')
                 ->first();
 
             if (!$stay) {
@@ -59,6 +63,10 @@ class ResidentStayService
             $date = Carbon::parse(
                 $vacateDate ?? now()
             )->toDateString();
+
+            if (Carbon::parse($date)->isFuture() && $date !== now()->toDateString()) {
+                throw new RuntimeException('Future vacate date is not allowed.');
+            }
 
             if (Carbon::parse($date)->lt($stay->join_date)) {
                 throw new RuntimeException(
@@ -81,6 +89,8 @@ class ResidentStayService
 
         return DB::transaction(function () use ($resident, $joinDate) {
 
+            $resident = Resident::whereKey($resident->id)->lockForUpdate()->firstOrFail();
+
             $activeStay = ResidentStay::where(
                 'resident_id',
                 $resident->id
@@ -99,12 +109,16 @@ class ResidentStayService
                 $joinDate ?? now()
             )->toDateString();
 
+            if ($date > now()->toDateString()) {
+                throw new RuntimeException('Future rejoining date is not allowed.');
+            }
+
             $previousStay = ResidentStay::where(
                 'resident_id',
                 $resident->id
             )
                 ->lockForUpdate()
-                ->latest('join_date')
+                ->latest('join_date')->orderByDesc('id')
                 ->first();
 
             if ($previousStay) {
@@ -116,12 +130,12 @@ class ResidentStayService
                 }
 
                 if (
-                    Carbon::parse($date)->lte(
+                    Carbon::parse($date)->lt(
                         Carbon::parse($previousStay->vacate_date)
                     )
                 ) {
                     throw new RuntimeException(
-                        'Rejoining date must be after previous vacate date.'
+                        'Rejoining date cannot be before previous vacate date.'
                     );
                 }
             }

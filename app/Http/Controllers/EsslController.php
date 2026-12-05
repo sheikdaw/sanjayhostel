@@ -17,6 +17,7 @@ class EsslController extends Controller
 
     public function residents(Request $request)
     {
+        abort_unless(auth()->user()?->role === 'admin', 403);
         $hostels = Hostel::where('status', 'active')
             ->orderBy('hostel_name')
             ->get();
@@ -26,6 +27,7 @@ class EsslController extends Controller
 
     public function getResidents(Request $request): JsonResponse
     {
+        abort_unless(auth()->user()?->role === 'admin', 403);
         $hostelId = $request->query('hostel_id', 'all');
 
         $residents = Resident::with([
@@ -51,6 +53,7 @@ class EsslController extends Controller
 
     public function syncResident(Request $request): JsonResponse
     {
+        abort_unless(auth()->user()?->role === 'admin', 403);
         $data = $request->validate([
             'resident_id' => 'required|integer|exists:residents,id',
         ]);
@@ -63,6 +66,7 @@ class EsslController extends Controller
 
     public function bulkSync(Request $request): JsonResponse
     {
+        abort_unless(auth()->user()?->role === 'admin', 403);
         set_time_limit(300);
 
         $data = $request->validate([
@@ -79,6 +83,7 @@ class EsslController extends Controller
 
     public function syncHostel(Request $request): JsonResponse
     {
+        abort_unless(auth()->user()?->role === 'admin', 403);
         set_time_limit(300);
 
         $data = $request->validate([
@@ -107,6 +112,7 @@ class EsslController extends Controller
 
     public function blockUser(Request $request): JsonResponse
     {
+        abort_unless(auth()->user()?->role === 'admin', 403);
         $data = $request->validate([
             'resident_id' => 'required|integer|exists:residents,id',
             'block'       => 'required|boolean',
@@ -122,6 +128,7 @@ class EsslController extends Controller
 
     public function bulkBlock(Request $request): JsonResponse
     {
+        abort_unless(auth()->user()?->role === 'admin', 403);
         set_time_limit(300);
 
         $data = $request->validate([
@@ -148,24 +155,15 @@ class EsslController extends Controller
 
     public function syncResidentAccess(Resident $resident, bool $block): array
     {
-        if (!$resident->relationLoaded('hostel')) {
-            $resident->load('hostel');
-        }
+        // Payment status must not control access to occupied accommodation.
+        return ['success' => true, 'message' => 'Payment recorded; access unchanged.'];
+    }
 
-        try {
-            return $this->doBlock($resident, $block);
-        } catch (\Throwable $e) {
-            Log::error('syncResidentAccess failed', [
-                'resident_id' => $resident->id,
-                'block'       => $block,
-                'error'       => $e->getMessage(),
-            ]);
-
-            return [
-                'success' => false,
-                'message' => 'Access sync error: ' . $e->getMessage(),
-            ];
-        }
+    public function commandStatus(Request $request): JsonResponse
+    {
+        abort_unless(auth()->user()?->role === 'admin', 403);
+        return response()->json(['success' => false,
+            'message' => 'Device acknowledgement API is not configured.'], 501);
     }
 
     /* ───────────── Core operations ───────────── */
@@ -191,8 +189,7 @@ class EsslController extends Controller
      *   2. AddEmployee            → queue to device
      *   3. BlockUnblockUser(true) → queue to device (if DB says blocked)
      *
-     * Commands queue in order (CommandId is monotonic), so the device always
-     * processes AddEmployee before BlockUnblockUser. No race, no poll.
+     * Device execution order and acknowledgement are not verified.
      */
     private function doSync(Resident $resident, bool $keepBlocked = true): array
     {
@@ -204,7 +201,7 @@ class EsslController extends Controller
         }
 
         $firstSync  = empty($resident->last_sync_at);
-        $wasBlocked = !$resident->biometric_access;
+        $wasBlocked = false; // Never restore a rent-related lock during registration.
 
         // STEP 1 — web DB (first time only)
         if ($firstSync) {
@@ -222,7 +219,7 @@ class EsslController extends Controller
                 Log::warning('eSSL DB add failed', [
                     'resident_id' => $resident->id,
                     'code'        => $resident->employee_code,
-                    'result'      => $db,
+                    'message'     => 'Registration request failed',
                 ]);
                 return [
                     'success' => false,
@@ -285,6 +282,9 @@ class EsslController extends Controller
      */
     private function doBlock(Resident $resident, bool $block): array
     {
+        if ($block && $resident->status !== 'VACATED') {
+            return ['success' => false, 'message' => 'Blocking is restricted to completed checkouts.'];
+        }
         if ($resident->status !== 'ACTIVE' && !$block) {
             return [
                 'success' => false,
@@ -302,14 +302,7 @@ class EsslController extends Controller
         // Not yet synced
         if (!$resident->last_sync_at) {
             if ($block) {
-                $resident->update([
-                    'biometric_access'   => false,
-                    'access_disabled_at' => now(),
-                ]);
-                return [
-                    'success' => true,
-                    'message' => "{$resident->name}: marked blocked (not on device yet).",
-                ];
+                return ['success' => false, 'message' => 'Registration state unknown; verify checkout credential on device.'];
             }
 
             $add = $this->doSync($resident, false);

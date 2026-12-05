@@ -72,7 +72,7 @@ class HostelFinancialReportController extends Controller
         ?array $allowedIds = null
     ): array {
 
-        $date      = Carbon::createFromFormat('Y-m', $month);
+        $date      = Carbon::createFromFormat('!Y-m', $month);
         $startDate = $date->copy()->startOfMonth()->toDateString();
         $endDate   = $date->copy()->endOfMonth()->toDateString();
 
@@ -95,13 +95,13 @@ class HostelFinancialReportController extends Controller
                     $q->whereIn('hostel_id', $allowedIds ?: [0]);
                 }
             })
-            ->orderByDesc('join_date');
+            ->orderByDesc('join_date')->orderByDesc('id');
 
         $stays = $staysQuery->get();
 
         // Map resident_id => stay (latest stay per resident)
         $residentStays = $stays->groupBy('resident_id')->map(function ($items) {
-            return $items->sortByDesc('join_date')->first();
+            return $items->first();
         });
 
         $residentIds = $residentStays->keys()->all();
@@ -129,11 +129,10 @@ class HostelFinancialReportController extends Controller
         |------------------------------------------------------------------
         */
         $occupiedBedsMap = [];
-
-        foreach ($residentStays as $residentId => $stay) {
+        $reported = [];
+        foreach ($residentStays as $stay) {
             $resident = $stay->resident;
-            if ($resident && $resident->bed_id) {
-                // If multiple residents claim the same bed, latest join_date wins
+            if ($resident && $resident->status === 'ACTIVE' && $resident->bed_id && !isset($occupiedBedsMap[$resident->bed_id])) {
                 $occupiedBedsMap[$resident->bed_id] = $resident;
             }
         }
@@ -208,11 +207,12 @@ class HostelFinancialReportController extends Controller
             foreach ($room->beds as $bed) {
                 // Check our custom map instead of using bed->resident
                 $resident = $occupiedBedsMap[$bed->id] ?? null;
+                if ($resident && (int)$resident->hostel_id !== (int)$hostelKey) $resident = null;
 
                 $bedRow = [
                     'bed_no'        => $bed->bed_no,
                     'bed_type'      => $bed->bed_type,
-                    'status'        => $resident ? 'OCCUPIED' : 'VACANT',
+                    'status'        => $resident ? 'OCCUPIED' : ($bed->status === 'BLOCKED' ? 'BLOCKED' : ($bed->status === 'OCCUPIED' ? 'OCCUPIED (CURRENT)' : 'VACANT')),
 
                     'name'          => $resident ? $resident->name : '—',
 
@@ -230,6 +230,7 @@ class HostelFinancialReportController extends Controller
                 ];
 
                 if ($resident) {
+                    $reported[$resident->id] = true;
                     $stay     = $residentStays->get($resident->id);
                     $expected = (float) ($stay->rent_amount ?? $resident->rent_amount ?? 0);
 
@@ -256,7 +257,7 @@ class HostelFinancialReportController extends Controller
                     $roomData['discount']  += $bedRow['discount'];
                     $roomData['fine']      += $bedRow['fine'];
                     $roomData['pending']   += $bedRow['pending'];
-                } else {
+                } elseif ($bed->status === 'VACANT') {
                     $roomData['vacant_beds']++;
                 }
 
@@ -276,6 +277,27 @@ class HostelFinancialReportController extends Controller
             $hostelGroups[$hostelKey]['vacant_beds'] += $roomData['vacant_beds'];
 
             $hostelGroups[$hostelKey]['rooms'][$roomKey] = $roomData;
+        }
+
+        // Financial rows without a reliable current bed assignment must not disappear.
+        $hostels = Hostel::whereIn('id', $residentStays->map(fn($stay) => $stay->resident->hostel_id)->unique())->get()->keyBy('id');
+        foreach ($residentStays as $id => $stay) {
+            if (isset($reported[$id])) continue;
+            $r = $stay->resident; $h = $hostels->get($r->hostel_id);
+            if (!$h) continue;
+            $zero = ['persons'=>0,'expected'=>0,'collected'=>0,'discount'=>0,'fine'=>0,'pending'=>0,'vacant_beds'=>0];
+            if (!isset($hostelGroups[$h->id])) $hostelGroups[$h->id] = $zero + ['hostel_id'=>$h->id,'hostel_name'=>$h->hostel_name,'hostel_code'=>$h->hostel_code,'rooms'=>[]];
+            if (!isset($hostelGroups[$h->id]['rooms'][0])) $hostelGroups[$h->id]['rooms'][0] = $zero + ['room_id'=>0,'room_no'=>'Historical / unassigned','beds'=>[]];
+            $rows = $payments->get($id, collect());
+            $expected = (float)$stay->rent_amount;
+            $collected = (float)$rows->sum('cash_paid_amount') + (float)$rows->sum('upi_paid_amount');
+            $discount = (float)$rows->sum('discount_amount'); $fine = (float)$rows->sum('fine_amount');
+            $values = ['persons'=>1,'expected'=>$expected,'collected'=>$collected,'discount'=>$discount,'fine'=>$fine,'pending'=>max(0,round($expected+$fine-$discount-$collected,2))];
+            foreach ($values as $key=>$value) {
+                $hostelGroups[$h->id][$key] += $value;
+                $hostelGroups[$h->id]['rooms'][0][$key] += $value;
+            }
+            $hostelGroups[$h->id]['rooms'][0]['beds'][] = $values + ['bed_no'=>'—','bed_type'=>'—','status'=>'HISTORICAL','name'=>$r->name,'employee_code'=>$r->employee_code,'code'=>$r->resident_code,'resident_id'=>$id,'utr_id'=>$rows->pluck('transaction_id')->filter()->unique()->implode(', ') ?: '—'];
         }
 
         /*
@@ -338,6 +360,7 @@ class HostelFinancialReportController extends Controller
         ]);
 
         $user       = auth()->user();
+        abort_unless($user, 403);
         $isAdmin    = method_exists($user, 'isAdmin') ? $user->isAdmin() : false;
         $allowedIds = $isAdmin
             ? null
@@ -374,6 +397,7 @@ class HostelFinancialReportController extends Controller
         ]);
 
         $user       = auth()->user();
+        abort_unless($user, 403);
         $isAdmin    = method_exists($user, 'isAdmin') ? $user->isAdmin() : false;
         $allowedIds = $isAdmin
             ? null

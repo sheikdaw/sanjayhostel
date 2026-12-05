@@ -1,4 +1,3 @@
-
 <?php
 
 namespace App\Exports;
@@ -29,7 +28,7 @@ class HostelFinancialReportExport implements FromArray, WithHeadings, WithStyles
                 $hostel['hostel_name'],
                 '',
                 '',
-                'Active: ' . $hostel['persons'] . ' / Vacant: ' . $hostel['vacant_beds'],
+                'Billed residents: ' . $hostel['persons'] . ' / Vacant: ' . $hostel['vacant_beds'],
                 $hostel['expected'],
                 $hostel['collected'],
                 $hostel['discount'],
@@ -45,7 +44,7 @@ class HostelFinancialReportExport implements FromArray, WithHeadings, WithStyles
                     'Room ' . $room['room_no'],
                     '',
                     '',
-                    'Active: ' . $room['persons'] . ' / Vacant: ' . $room['vacant_beds'],
+                    'Billed residents: ' . $room['persons'] . ' / Vacant: ' . $room['vacant_beds'],
                     $room['expected'],
                     $room['collected'],
                     $room['discount'],
@@ -81,7 +80,7 @@ class HostelFinancialReportExport implements FromArray, WithHeadings, WithStyles
             'GRAND TOTAL',
             '',
             '',
-            'Active: ' . $this->report['totals']['persons'] .
+            'Billed residents: ' . $this->report['totals']['persons'] .
             ' / Vacant: ' . $this->report['totals']['vacant_beds'],
             $this->report['totals']['expected'],
             $this->report['totals']['collected'],

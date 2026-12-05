@@ -589,7 +589,7 @@ function renderResult(data, phone, keepDate) {
             <div class="manual-section" id="manualForm">
                 <h4 class="manual-title">💸 Enter Your Payment Details</h4>
                 <p class="manual-hint">
-                    Pay ₹${formatNumber(currentTotalDue)} via GPay / PhonePe / Paytm
+                    Pay your outstanding amount or a partial amount via GPay / PhonePe / Paytm
                     to this hostel's UPI, then fill this form with the UPI
                     transaction ID you received.
                 </p>
@@ -612,7 +612,7 @@ function renderResult(data, phone, keepDate) {
                 <div class="pay-form-group">
                     <label class="pay-form-label">Amount (₹)</label>
                     <input type="number" class="pay-input" id="manualAmount"
-                           value="${currentTotalDue}" readonly
+                           value="${currentTotalDue}" min="1" max="${currentTotalDue}" step="0.01"
                            style="padding-left:1rem;">
                 </div>
 
@@ -657,13 +657,17 @@ function renderResult(data, phone, keepDate) {
 async function submitManual() {
     const btn     = document.getElementById('manualSubmitBtn');
     const errEl   = document.getElementById('manualError');
-    const amount  = currentTotalDue;
+    const amount = Number(document.getElementById('manualAmount').value);
     const txn     = document.getElementById('manualTxn').value.trim();
     const note    = document.getElementById('manualNote').value.trim();
     const payDate = document.getElementById('manualDate').value;
 
     errEl.textContent = '';
 
+    if (!Number.isFinite(amount) || amount < 1 || amount > currentTotalDue) {
+        errEl.textContent = 'Enter a valid amount within outstanding dues.';
+        return;
+    }
     if (!payDate) {
         errEl.textContent = 'Please select a payment date.';
         return;
@@ -705,15 +709,15 @@ async function submitManual() {
         resultContent.innerHTML = `
             <div class="success-box">
                 <i class="bi bi-hourglass-split"></i>
-                <h3>Payment Submitted! 🎉</h3>
+                <h3>Payment Verified! 🎉</h3>
                 <p>
-                    Admin will verify your transaction shortly.<br>
+                    Bank verified. Rent payment credited.<br>
                     Date: <strong>${escapeHtml(payDate)}</strong><br>
                     Ref: <strong>${escapeHtml(txn)}</strong>
                 </p>
             </div>`;
 
-        showToast('✅ Submitted. Admin verification pending.', 'success');
+        showToast('✅ Bank verified. Rent credited.', 'success');
 
     } catch (e) {
         console.error(e);

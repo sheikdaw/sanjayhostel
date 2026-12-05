@@ -99,7 +99,6 @@ class PaymentController extends Controller
 
         // Residents
         $residentQuery = Resident::with(['hostel', 'room', 'bed'])
-            ->where('status', 'ACTIVE')
             ->orderBy('name');
 
         if (!$user->isAdmin()) {
@@ -148,6 +147,7 @@ class PaymentController extends Controller
         // Load Stay History.
         $allStays = ResidentStay::whereIn('resident_id', $residentIds)
             ->orderBy('join_date')
+            ->orderBy('id')
             ->get()
             ->groupBy('resident_id');
 
@@ -174,7 +174,7 @@ class PaymentController extends Controller
                     return $joinDate->lte($monthEnd)
                         && (!$vacateDate || $vacateDate->gte($monthStart));
                 })
-                ->sortByDesc('join_date')
+                ->sortByDesc(fn ($stay) => $stay->join_date->format('Y-m-d') . sprintf('%020d', $stay->id))
                 ->first();
         };
 
@@ -203,7 +203,16 @@ class PaymentController extends Controller
             $previousPending = 0;
             $previousPendingMonths = [];
 
-            $joinMonth = Carbon::parse($resident->joining_date)->startOfMonth();
+            $firstStay = $allStays->get($resident->id, collect())->first();
+            $firstPaymentMonth = collect(array_keys($paymentsByResident[$resident->id] ?? []))->sort()->first();
+            $startDates = array_filter([
+                $firstStay?->join_date?->format('Y-m-d'),
+                $firstPaymentMonth ? $firstPaymentMonth . '-01' : null,
+            ]);
+            if (!$startDates) {
+                continue;
+            }
+            $joinMonth = Carbon::parse(min($startDates))->startOfMonth();
 
             /*
         |--------------------------------------------------------------------------
@@ -468,8 +477,7 @@ class PaymentController extends Controller
                 'room_no' => $resident->room->room_no ?? 'N/A',
                 'bed_no' => $resident->bed->bed_no ?? 'N/A',
 
-                'joining_date' => Carbon::parse($resident->joining_date)
-                    ->format('d M Y'),
+                'joining_date' => $resident->joining_date?->format('d M Y') ?? 'N/A',
 
                 'month' => $month,
                 'year' => $year,
@@ -759,7 +767,6 @@ class PaymentController extends Controller
         }
 
         $residents = Resident::where('room_id', $roomId)
-            ->where('status', 'ACTIVE')
             ->orderBy('name')
             ->get(['id', 'name', 'resident_code', 'rent_amount']);
 
@@ -777,11 +784,11 @@ class PaymentController extends Controller
             'month'            => 'required|integer|min:1|max:12',
             'year'             => 'required|integer|min:2020|max:2100',
             'rent_amount'      => 'required|numeric|min:0',
-            'discount_amount'  => 'nullable|numeric|min:0',
-            'fine_amount'      => 'nullable|numeric|min:0',
-            'cash_paid_amount' => 'nullable|numeric|min:0',
-            'upi_paid_amount'  => 'nullable|numeric|min:0',
-            'payment_date'     => 'required|date',
+            'discount_amount'  => 'nullable|numeric|min:0|max:99999999.99|decimal:0,2',
+            'fine_amount'      => 'nullable|numeric|min:0|max:99999999.99|decimal:0,2',
+            'cash_paid_amount' => 'nullable|numeric|min:0|max:99999999.99|decimal:0,2',
+            'upi_paid_amount'  => 'nullable|numeric|min:0|max:99999999.99|decimal:0,2',
+            'payment_date'     => 'required|date_format:Y-m-d|before_or_equal:today',
             'transaction_id'   => 'nullable|string|max:255',
             'remark'           => 'nullable|string|max:1000',
         ]);
@@ -828,7 +835,15 @@ class PaymentController extends Controller
 
         DB::beginTransaction();
         try {
-            $rent     = (float) $request->rent_amount;
+            Resident::whereKey($resident->id)->lockForUpdate()->firstOrFail();
+            $savedPayment = Payment::where('resident_id', $resident->id)
+                ->where('month', $request->month)->where('year', $request->year)->lockForUpdate()->first();
+            if ($savedPayment) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'Payment already exists. Use Edit Payment and enter cumulative totals.'], 409);
+            }
+            $rent = $savedPayment ? (float) $savedPayment->rent_amount
+                : ResidentStay::rentForMonth($resident->id, $monthStart);
             $discount = (float) ($request->discount_amount ?? 0);
             $fine     = (float) ($request->fine_amount ?? 0);
             $cash     = (float) ($request->cash_paid_amount ?? 0);
@@ -849,17 +864,35 @@ class PaymentController extends Controller
                 $totalDiscount = $discount + $dateDiscount;   // 0 + auto date
             }
 
-            $payable   = max(0, $rent + $fine - $totalDiscount);
-            $totalPaid = $cash + $upi;
-            $balance   = max(0, $payable - $totalPaid);
-
-            if ($totalPaid <= 0) {
-                $status = 'PENDING';
-            } elseif ($balance > 0) {
-                $status = 'PARTIAL';
-            } else {
-                $status = 'PAID';
+            // Calculate in integer paise; reject unsupported excess credit.
+            $gross = (int) round($rent * 100) + (int) round($fine * 100);
+            $discountPaise = (int) round($totalDiscount * 100);
+            $paidPaise = (int) round($cash * 100) + (int) round($upi * 100);
+            $reference = trim((string) $request->transaction_id);
+            $refs = array_values(array_filter(array_map(fn ($ref) => strtoupper(trim($ref)), explode(',', $reference)), fn ($ref) => $ref !== ''));
+            if (count($refs) !== count(array_unique($refs))) {
+                DB::rollBack();
+                return response()->json(['success'=>false,'message'=>'Duplicate transaction reference in request.'], 422);
             }
+            foreach ($refs as $ref) {
+                if (!preg_match('/^[A-Z0-9_-]+$/D', $ref) || Payment::whereRaw("FIND_IN_SET(?, REPLACE(UPPER(COALESCE(transaction_id, '')), ' ', '')) > 0", [$ref])->exists()) {
+                    DB::rollBack();
+                    return response()->json(['success'=>false,'message'=>'Invalid or already used transaction reference.'], 422);
+                }
+            }
+            $reference = implode(',', $refs);
+
+            if ($discountPaise > $gross || $paidPaise > $gross - $discountPaise || ($upi > 0 && $reference === '')) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'Check discount, overpayment and UPI reference. Excess credit is not supported yet.'], 422);
+            }
+            $balancePaise = $gross - $discountPaise - $paidPaise;
+            if ($balancePaise > 9999999999) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'Balance exceeds supported amount.'], 422);
+            }
+            $balance = $balancePaise / 100;
+            $status = $balancePaise === 0 ? 'PAID' : ($paidPaise > 0 ? 'PARTIAL' : 'PENDING');
 
             $receiptNo = 'RCPT-' . date('Ymd') . '-' . strtoupper(Str::random(6));
             while (Payment::where('receipt_no', $receiptNo)->exists()) {
@@ -883,7 +916,7 @@ class PaymentController extends Controller
                 'upi_paid_amount'  => $upi,
                 'balance_amount'   => $balance,
                 'payment_date'     => $request->payment_date,
-                'transaction_id'   => $request->transaction_id,
+                'transaction_id'   => $reference !== '' ? $reference : null,
                 'payment_type'     => $paymentType,
                 'remark'           => $request->remark,
                 'status'           => $status,
@@ -917,7 +950,8 @@ class PaymentController extends Controller
             ]);
         } catch (\Exception $e) {
             DB::rollBack();
-            return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
+            report($e);
+            return response()->json(['success' => false, 'message' => 'Payment operation failed. Please check the logs.'], 500);
         }
     }
 
@@ -949,11 +983,11 @@ class PaymentController extends Controller
 
         $validator = Validator::make($request->all(), [
             'rent_amount'      => 'required|numeric|min:0',
-            'discount_amount'  => 'nullable|numeric|min:0',
-            'fine_amount'      => 'nullable|numeric|min:0',
-            'cash_paid_amount' => 'nullable|numeric|min:0',
-            'upi_paid_amount'  => 'nullable|numeric|min:0',
-            'payment_date'     => 'required|date',
+            'discount_amount'  => 'nullable|numeric|min:0|max:99999999.99|decimal:0,2',
+            'fine_amount'      => 'nullable|numeric|min:0|max:99999999.99|decimal:0,2',
+            'cash_paid_amount' => 'nullable|numeric|min:0|max:99999999.99|decimal:0,2',
+            'upi_paid_amount'  => 'nullable|numeric|min:0|max:99999999.99|decimal:0,2',
+            'payment_date'     => 'required|date_format:Y-m-d|before_or_equal:today',
             'transaction_id'   => 'nullable|string|max:255',
             'remark'           => 'nullable|string|max:1000',
         ]);
@@ -964,15 +998,17 @@ class PaymentController extends Controller
 
         DB::beginTransaction();
         try {
-            $rent     = (float) $request->rent_amount;
+            Resident::whereKey($payment->resident_id)->lockForUpdate()->firstOrFail();
+            $payment = Payment::whereKey($id)->lockForUpdate()->firstOrFail();
+            $rent = (float) $payment->rent_amount;
             $discount = (float) ($request->discount_amount ?? 0);
             $fine     = (float) ($request->fine_amount ?? 0);
             $cash     = (float) ($request->cash_paid_amount ?? 0);
             $upi      = (float) ($request->upi_paid_amount ?? 0);
 
-            // Date discount based on ORIGINAL payment_date
+            // Date discount based on submitted payment_date
             $originalDateDisc = $this->getDateBasedDiscount(
-                $payment->payment_date ? Carbon::parse($payment->payment_date) : null
+                $request->payment_date ? Carbon::parse($request->payment_date) : null
             );
 
             /* ✅ DISCOUNT LOGIC (same as store):
@@ -985,17 +1021,35 @@ class PaymentController extends Controller
                 $totalDiscount = $discount + $originalDateDisc;     // 0 + auto date
             }
 
-            $payable   = max(0, $rent + $fine - $totalDiscount);
-            $totalPaid = $cash + $upi;
-            $balance   = max(0, $payable - $totalPaid);
-
-            if ($totalPaid <= 0) {
-                $status = 'PENDING';
-            } elseif ($balance > 0) {
-                $status = 'PARTIAL';
-            } else {
-                $status = 'PAID';
+            // Calculate in integer paise; reject unsupported excess credit.
+            $gross = (int) round($rent * 100) + (int) round($fine * 100);
+            $discountPaise = (int) round($totalDiscount * 100);
+            $paidPaise = (int) round($cash * 100) + (int) round($upi * 100);
+            $reference = trim((string) $request->transaction_id);
+            $refs = array_values(array_filter(array_map(fn ($ref) => strtoupper(trim($ref)), explode(',', $reference)), fn ($ref) => $ref !== ''));
+            if (count($refs) !== count(array_unique($refs))) {
+                DB::rollBack();
+                return response()->json(['success'=>false,'message'=>'Duplicate transaction reference in request.'], 422);
             }
+            foreach ($refs as $ref) {
+                if (!preg_match('/^[A-Z0-9_-]+$/D', $ref) || Payment::whereRaw("FIND_IN_SET(?, REPLACE(UPPER(COALESCE(transaction_id, '')), ' ', '')) > 0", [$ref])->where('id', '!=', $payment->id)->exists()) {
+                    DB::rollBack();
+                    return response()->json(['success'=>false,'message'=>'Invalid or already used transaction reference.'], 422);
+                }
+            }
+            $reference = implode(',', $refs);
+
+            if ($discountPaise > $gross || $paidPaise > $gross - $discountPaise || ($upi > 0 && $reference === '')) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'Check discount, overpayment and UPI reference. Excess credit is not supported yet.'], 422);
+            }
+            $balancePaise = $gross - $discountPaise - $paidPaise;
+            if ($balancePaise > 9999999999) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'Balance exceeds supported amount.'], 422);
+            }
+            $balance = $balancePaise / 100;
+            $status = $balancePaise === 0 ? 'PAID' : ($paidPaise > 0 ? 'PARTIAL' : 'PENDING');
 
             $paymentType = $cash > 0 && $upi > 0
                 ? 'both'
@@ -1009,7 +1063,7 @@ class PaymentController extends Controller
                 'upi_paid_amount'  => $upi,
                 'balance_amount'   => $balance,
                 'payment_date'     => $request->payment_date,
-                'transaction_id'   => $request->transaction_id,
+                'transaction_id'   => $reference !== '' ? $reference : null,
                 'payment_type'     => $paymentType,
                 'remark'           => $request->remark,
                 'status'           => $status,
@@ -1026,7 +1080,8 @@ class PaymentController extends Controller
             ]);
         } catch (\Exception $e) {
             DB::rollBack();
-            return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
+            report($e);
+            return response()->json(['success' => false, 'message' => 'Payment operation failed. Please check the logs.'], 500);
         }
     }
 
@@ -1043,7 +1098,18 @@ class PaymentController extends Controller
 
         // ✅ FIX: resident-a delete-ku munnaadi store pannanum
         $resident = $payment->resident;
-        $payment->delete();
+        $deleted = DB::transaction(function () use ($payment, $resident) {
+            Resident::whereKey($resident->id)->lockForUpdate()->firstOrFail();
+            $locked = Payment::whereKey($payment->id)->lockForUpdate()->firstOrFail();
+            if ((float) $locked->cash_paid_amount > 0 || (float) $locked->upi_paid_amount > 0) {
+                return false;
+            }
+            $locked->delete();
+            return true;
+        });
+        if (!$deleted) {
+            return response()->json(['success' => false, 'message' => 'Collected payments cannot be deleted. A reversal workflow is required.'], 422);
+        }
 
         if ($resident) {
             $this->syncAccessAfterPayment($resident);
@@ -1058,60 +1124,9 @@ class PaymentController extends Controller
 
     private function syncAccessAfterPayment(Resident $resident): void
     {
-        try {
-            /** @var EsslController $essl */
-            $essl = app(EsslController::class);
-
-            $now          = now();
-            $currentMonth = (int) $now->month;
-            $currentYear  = (int) $now->year;
-
-            $prevDate  = $now->copy()->subMonthNoOverflow();
-            $prevMonth = (int) $prevDate->month;
-            $prevYear  = (int) $prevDate->year;
-
-            $currentPaid = $this->isMonthFullyPaid($resident, $currentMonth, $currentYear);
-
-            $joinDate = $resident->joining_date
-                ? Carbon::parse($resident->joining_date)
-                : null;
-
-            $checkPrevMonth = true;
-            if ($joinDate && $joinDate->year === $currentYear && $joinDate->month === $currentMonth) {
-                $checkPrevMonth = false;
-            }
-
-            $prevPaid = $checkPrevMonth
-                ? $this->isMonthFullyPaid($resident, $prevMonth, $prevYear)
-                : true;
-
-            $shouldUnblock = $currentPaid && $prevPaid;
-
-            Log::info('syncAccessAfterPayment decision', [
-                'resident_id'    => $resident->id,
-                'current_paid'   => $currentPaid,
-                'prev_paid'      => $prevPaid,
-                'should_unblock' => $shouldUnblock,
-                'current'        => "{$currentYear}-{$currentMonth}",
-                'previous'       => "{$prevYear}-{$prevMonth}",
-            ]);
-
-            if ($shouldUnblock) {
-                $essl->syncResidentAccess($resident, false);  // UNBLOCK
-            } else {
-                $essl->syncResidentAccess($resident, true);   // BLOCK
-            }
-        } catch (\Throwable $e) {
-            Log::error('syncAccessAfterPayment failed', [
-                'resident_id' => $resident->id,
-                'error'       => $e->getMessage(),
-            ]);
-        }
+        // Rent collection must not change accommodation access.
     }
 
-    /**
-     * Is the given month fully paid for the resident?
-     */
     private function isMonthFullyPaid(Resident $resident, int $month, int $year): bool
     {
         $payment = Payment::where('resident_id', $resident->id)

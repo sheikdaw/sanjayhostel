@@ -209,17 +209,7 @@ class EsslService
 
         $raw = $res->body();
 
-        $safeXml = preg_replace(
-            '/<UserPassword>.*?<\/UserPassword>/s',
-            '<UserPassword>***</UserPassword>',
-            $xml
-        );
-
-        Log::info("eSSL {$method}", [
-            'status'   => $res->status(),
-            'request'  => $safeXml,
-            'response' => $raw,
-        ]);
+        Log::info("eSSL {$method}", ['status' => $res->status()]);
 
         if (!$res->successful()) {
             $fault = $this->extract($raw, 'faultstring')
@@ -259,7 +249,7 @@ class EsslService
         $hasError  = $errStatus !== '' || $this->looksLikeError($resultStr);
         $isQueued  = !$hasError && $commandId !== null && $commandId !== '';
 
-        $ok = !$hasError;
+        $ok = !$hasError && $resultStr !== '' && !in_array(strtolower($resultStr), ['false', '0', 'failed', 'failure', 'error'], true);
 
         $message = $resultStr;
         if ($errStatus !== '') {

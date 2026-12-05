@@ -65,19 +65,19 @@ Route::get('/sitemap.xml', [SitemapController::class, 'index'])->name('sitemap')
 
 Route::middleware('guest')->group(function () {
     Route::get('/login', [AuthController::class, 'showLogin'])->name('login');
-    Route::post('/login', [AuthController::class, 'submitLogin'])->name('login.submit');
+    Route::post('/login', [AuthController::class, 'submitLogin'])->middleware('throttle:5,1')->name('login.submit');
 
     Route::get('/register', [AuthController::class, 'showRegister'])->name('register');
-    Route::post('/register', [AuthController::class, 'submitRegister'])->name('register.submit');
+    Route::post('/register', [AuthController::class, 'submitRegister'])->middleware('throttle:3,1')->name('register.submit');
 
     Route::get('/forget', [AuthController::class, 'shownForget'])->name('forgetemail');
-    Route::post('/forget', [AuthController::class, 'submitForget'])->name('sendForget');
+    Route::post('/forget', [AuthController::class, 'submitForget'])->middleware('throttle:3,1')->name('sendForget');
 
     Route::get('/reset-password/{token}', [AuthController::class, 'showResetPassword'])->name('password.reset');
-    Route::post('/reset-password', [AuthController::class, 'submitResetPassword'])->name('password.update');
+    Route::post('/reset-password', [AuthController::class, 'submitResetPassword'])->middleware('throttle:5,1')->name('password.update');
 });
 
-Route::post('/logout', [AuthController::class, 'logout'])->name('logout');
+Route::post('/logout', [AuthController::class, 'logout'])->middleware('auth')->name('logout');
 
 /*
 |--------------------------------------------------------------------------
@@ -85,7 +85,7 @@ Route::post('/logout', [AuthController::class, 'logout'])->name('logout');
 |--------------------------------------------------------------------------
 */
 
-Route::middleware(['auth'])->prefix('account')->name('account.')->group(function () {
+Route::middleware(['auth', \App\Http\Middleware\ActiveStaff::class])->prefix('account')->name('account.')->group(function () {
     Route::get('/dashboard', [AdminController::class, 'dashboard'])->name('dashboard');
 });
 
@@ -95,12 +95,12 @@ Route::middleware(['auth'])->prefix('account')->name('account.')->group(function
 |--------------------------------------------------------------------------
 */
 
-Route::middleware(['auth'])->prefix('admin')->name('admin.')->group(function () {
+Route::middleware(['auth', \App\Http\Middleware\ActiveStaff::class])->prefix('admin')->name('admin.')->group(function () {
 
     Route::get('/dashboard', [AdminController::class, 'dashboard'])->name('dashboard');
 
     // ----- Hostels -----
-    Route::prefix('hostels')->name('hostels.')->group(function () {
+    Route::middleware(\App\Http\Middleware\ActiveStaff::class.':admin')->prefix('hostels')->name('hostels.')->group(function () {
         Route::get('/',               [AdminHostelController::class, 'index'])->name('index');
         Route::post('/',              [AdminHostelController::class, 'store'])->name('store');
         Route::get('/{id}',           [AdminHostelController::class, 'show'])->name('show');
@@ -110,7 +110,7 @@ Route::middleware(['auth'])->prefix('admin')->name('admin.')->group(function () 
     });
 
     // ----- Room Types -----
-    Route::prefix('room-types')->name('room-types.')->group(function () {
+    Route::middleware(\App\Http\Middleware\ActiveStaff::class.':admin')->prefix('room-types')->name('room-types.')->group(function () {
         Route::get('/',               [RoomTypeController::class, 'index'])->name('index');
         Route::post('/',              [RoomTypeController::class, 'store'])->name('store');
         Route::get('/{id}',           [RoomTypeController::class, 'show'])->name('show');
@@ -198,10 +198,10 @@ Route::middleware(['auth'])->prefix('admin')->name('admin.')->group(function () 
         Route::get('/rooms/{hostelId}',   [PaymentController::class, 'roomsByHostel'])->name('rooms');
         Route::get('/residents/{roomId}', [PaymentController::class, 'residentsByRoom'])->name('residents');
 
-        Route::post('/',     [PaymentController::class, 'store'])->name('store');
+        Route::post('/',     [PaymentController::class, 'store'])->middleware(\App\Http\Middleware\PaymentWriteLock::class)->name('store');
         Route::get('/{id}',  [PaymentController::class, 'show'])->name('show');
-        Route::put('/{id}',  [PaymentController::class, 'update'])->name('update');
-        Route::delete('/{id}', [PaymentController::class, 'destroy'])->name('destroy');
+        Route::put('/{id}',  [PaymentController::class, 'update'])->middleware(\App\Http\Middleware\PaymentWriteLock::class)->name('update');
+        Route::delete('/{id}', [PaymentController::class, 'destroy'])->middleware(\App\Http\Middleware\PaymentWriteLock::class)->name('destroy');
 
 
         // Bulk Payment Upload
@@ -218,7 +218,7 @@ Route::middleware(['auth'])->prefix('admin')->name('admin.')->group(function () 
     });
 
 
-    Route::prefix('users')->name('users.')->group(function () {
+    Route::middleware(\App\Http\Middleware\ActiveStaff::class.':admin')->prefix('users')->name('users.')->group(function () {
         Route::get('/',                     [AdminUserController::class, 'index'])->name('index');
         Route::post('/',                    [AdminUserController::class, 'store'])->name('store');
         Route::get('/{id}',                 [AdminUserController::class, 'show'])->name('show');
@@ -262,16 +262,16 @@ Route::get('/pay/{encodedHostelId}', [PublicPaymentController::class, 'show'])
     ->name('public.payment.show');
 
 Route::post('/pay/{encodedHostelId}/lookup', [PublicPaymentController::class, 'lookup'])
-    ->name('public.payment.lookup');
+    ->middleware('throttle:10,1')->name('public.payment.lookup');
 
 Route::post('/pay/{encodedHostelId}/initiate', [PublicPaymentController::class, 'initiate'])
-    ->name('public.payment.initiate');
+    ->middleware('throttle:5,1')->name('public.payment.initiate');
 /*
 |--------------------------------------------------------------------------
 | Essl / Biometric Routes
 |--------------------------------------------------------------------------
 */
-Route::middleware(['auth'])
+Route::middleware(['auth', \App\Http\Middleware\ActiveStaff::class.':admin'])
     ->prefix('admin/essl')
     ->name('admin.essl.')
     ->group(function () {
@@ -293,27 +293,22 @@ Route::middleware(['auth'])
     });
 
 
-use App\Http\Controllers\EsslTestController;
-
-Route::middleware(['auth'])->prefix('essl-test')->name('essl-test.')->group(function () {
-    Route::get('/',              [EsslTestController::class, 'index'])->name('index');
-    Route::post('/add-all',      [EsslTestController::class, 'addAll'])->name('add-all');
-    Route::post('/add-one/{id}', [EsslTestController::class, 'addOne'])->name('add-one');
-    Route::get('/command/{id}',  [EsslTestController::class, 'command'])->name('command');
-});
-
-
-
-
-
 // Page — resident opens this link
 Route::get('/self-pay/{encodedHostelId}', [PublicPaymentController::class, 'selfPayPage'])
     ->name('public.self-pay.show');
 
 // AJAX — lookup dues (same as existing lookup but new name)
 Route::post('/self-pay/{encodedHostelId}/lookup', [PublicPaymentController::class, 'selfPayLookup'])
-    ->name('public.self-pay.lookup');
+    ->middleware('throttle:10,1')->name('public.self-pay.lookup');
 
 // AJAX — submit manual UPI payment
 Route::post('/self-pay/{encodedHostelId}/submit', [PublicPaymentController::class, 'selfPaySubmit'])
-    ->name('public.self-pay.submit');
+    ->middleware('throttle:5,1')->name('public.self-pay.submit');
+
+// Resident security deposit ledger (Phase 5)
+Route::middleware(['auth', \App\Http\Middleware\ActiveStaff::class])->prefix('admin/deposits')->name('admin.deposits.')->group(function () {
+    Route::get('/', [\App\Http\Controllers\ResidentDepositController::class,'index'])->name('index');
+    Route::get('/{resident}', [\App\Http\Controllers\ResidentDepositController::class,'show'])->name('show');
+    Route::post('/{resident}', [\App\Http\Controllers\ResidentDepositController::class,'store'])->name('store');
+});
+

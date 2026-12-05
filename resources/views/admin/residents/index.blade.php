@@ -1175,7 +1175,16 @@
 
                         <div class="rs-form-group">
                             <label class="rs-form-label">Profile Photo</label>
-                            <input type="file" class="rs-file-input" id="profile_image" name="profile_image" accept="image/*">
+                            <input type="file" class="rs-file-input" id="profile_image" name="profile_image" accept="image/jpeg,image/png,image/webp">
+                            <button type="button" class="rs-btn rs-btn-outline mt-2" id="openResidentCamera"><i class="bi bi-camera"></i> Open Camera</button>
+                            <div id="residentCameraPanel" hidden class="mt-2">
+                                <video id="residentCameraVideo" autoplay playsinline muted style="width:100%;max-width:420px;border-radius:8px"></video>
+                                <div class="mt-2">
+                                    <button type="button" class="rs-btn rs-btn-outline" id="captureResidentPhoto" disabled>Capture Photo</button>
+                                    <button type="button" class="rs-btn rs-btn-outline" id="cancelResidentCamera">Cancel</button>
+                                </div>
+                            </div>
+                            <div id="residentCameraError" role="status" class="text-danger"></div>
                             <img id="profilePreview" class="rs-image-preview" alt="Preview">
                             <small class="rs-form-hint">JPG, PNG, WEBP • Max 2MB</small>
                         </div>
@@ -1542,6 +1551,10 @@ async function openEditModal(id) {
 
         if (data.success) {
             const r = data.resident;
+            if (r.profile_image) {
+                existingResidentPhoto = @json(asset('assets/residents')) + '/' + encodeURIComponent(r.profile_image);
+                showResidentPhoto(existingResidentPhoto);
+            }
 
             document.getElementById('residentModalTitle').innerHTML =
                 '<i class="bi bi-pencil-square"></i> Edit Resident';
@@ -1591,6 +1604,10 @@ async function openEditModal(id) {
 }
 
 function resetForm() {
+    stopResidentCamera();
+    capturedResidentPhoto = null;
+    existingResidentPhoto = '';
+    document.getElementById('residentCameraError').textContent = '';
     document.getElementById('residentForm').reset();
     document.getElementById('residentId').value = '';
 
@@ -1625,21 +1642,96 @@ document.getElementById('room_id').addEventListener('change', function() {
     loadBedsForRoom(this.value);
 });
 
-document.getElementById('profile_image').addEventListener('change', function(e) {
-    var file = e.target.files[0];
-    var preview = document.getElementById('profilePreview');
+let residentCameraStream = null;
+let residentCameraGeneration = 0;
+let capturedResidentPhoto = null;
+let existingResidentPhoto = '';
+let residentPreviewUrl = null;
+const residentPhotoInput = document.getElementById('profile_image');
+const residentVideo = document.getElementById('residentCameraVideo');
+const residentCameraPanel = document.getElementById('residentCameraPanel');
+const residentCapture = document.getElementById('captureResidentPhoto');
+const residentCameraError = document.getElementById('residentCameraError');
 
-    if (file) {
-        var reader = new FileReader();
-        reader.onload = function(ev) {
-            preview.src = ev.target.result;
-            preview.classList.add('show');
-        };
-        reader.readAsDataURL(file);
-    } else {
-        preview.classList.remove('show');
+function showResidentPhoto(url) {
+    const preview = document.getElementById('profilePreview');
+    preview.src = url || '';
+    preview.classList.toggle('show', !!url);
+}
+function previewResidentFile(file) {
+    if (residentPreviewUrl) URL.revokeObjectURL(residentPreviewUrl);
+    residentPreviewUrl = file ? URL.createObjectURL(file) : null;
+    showResidentPhoto(residentPreviewUrl || existingResidentPhoto);
+}
+function stopResidentCamera() {
+    residentCameraGeneration++;
+    if (residentCameraStream) residentCameraStream.getTracks().forEach(track => track.stop());
+    residentCameraStream = null;
+    residentVideo.srcObject = null;
+    residentCameraPanel.hidden = true;
+    residentCapture.disabled = true;
+}
+document.getElementById('openResidentCamera').addEventListener('click', async function () {
+    stopResidentCamera();
+    residentCameraError.textContent = '';
+    const generation = residentCameraGeneration;
+    residentCameraPanel.hidden = false;
+    try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('Camera requires HTTPS or localhost.');
+        const stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: {ideal: 'environment'}}, audio: false});
+        if (generation !== residentCameraGeneration) { stream.getTracks().forEach(track => track.stop()); return; }
+        residentCameraStream = stream;
+        residentVideo.srcObject = stream;
+        await residentVideo.play();
+        if (generation === residentCameraGeneration) residentCapture.disabled = false;
+    } catch (error) {
+        if (generation !== residentCameraGeneration) return;
+        stopResidentCamera();
+        residentCameraError.textContent = 'Unable to open camera. Allow camera permission, use HTTPS/localhost, or choose a file.';
     }
 });
+document.getElementById('cancelResidentCamera').addEventListener('click', stopResidentCamera);
+residentCapture.addEventListener('click', function () {
+    if (!residentVideo.videoWidth || !residentVideo.videoHeight) return;
+    const generation = residentCameraGeneration;
+    residentCapture.disabled = true;
+    const canvas = document.createElement('canvas');
+    const scale = Math.min(1, 1280 / Math.max(residentVideo.videoWidth, residentVideo.videoHeight));
+    canvas.width = Math.round(residentVideo.videoWidth * scale);
+    canvas.height = Math.round(residentVideo.videoHeight * scale);
+    canvas.getContext('2d').drawImage(residentVideo, 0, 0, canvas.width, canvas.height);
+    canvas.toBlob(function(blob) {
+        if (generation !== residentCameraGeneration) return;
+        if (!blob || blob.size > 2097152) {
+            residentCameraError.textContent = 'Capture failed or photo exceeds 2 MB. Please retry.';
+            residentCapture.disabled = false;
+            return;
+        }
+        capturedResidentPhoto = new File([blob], 'resident-photo.jpg', {type: 'image/jpeg'});
+        residentPhotoInput.value = '';
+        previewResidentFile(capturedResidentPhoto);
+        stopResidentCamera();
+    }, 'image/jpeg', 0.85);
+});
+residentPhotoInput.addEventListener('change', function () {
+    stopResidentCamera();
+    residentCameraError.textContent = '';
+    const file = this.files[0];
+    if (file && (!['image/jpeg','image/png','image/webp'].includes(file.type) || file.size > 2097152)) {
+        this.value = '';
+        residentCameraError.textContent = 'Choose a JPG, PNG or WEBP image up to 2 MB.';
+        previewResidentFile(capturedResidentPhoto);
+        return;
+    }
+    if (file) capturedResidentPhoto = null;
+    previewResidentFile(file || capturedResidentPhoto);
+});
+document.getElementById('residentModal').addEventListener('hide.bs.modal', stopResidentCamera);
+document.getElementById('residentModal').addEventListener('hidden.bs.modal', function () {
+    if (residentPreviewUrl) URL.revokeObjectURL(residentPreviewUrl);
+    residentPreviewUrl = null;
+});
+window.addEventListener('pagehide', stopResidentCamera);
 
 document.getElementById('residentForm').addEventListener('submit', async function(e) {
     e.preventDefault();
@@ -1661,7 +1753,9 @@ document.getElementById('residentForm').addEventListener('submit', async functio
     submitBtn.disabled = true;
     submitText.innerHTML = '<span class="rs-spinner"></span> Saving...';
 
+    stopResidentCamera();
     var formData = new FormData(this);
+    if (capturedResidentPhoto) formData.set('profile_image', capturedResidentPhoto);
     formData.set('biometric_access', document.getElementById('biometric_access').checked ? 1 : 0);
 
     var url = isEdit ? BASE_URL + '/' + residentId : BASE_URL;

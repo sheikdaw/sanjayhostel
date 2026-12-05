@@ -683,14 +683,14 @@
     </div>
 </div>
 
-{{-- ── Row 3: Recent Transactions + Activity ── --}}
+{{-- ── Row 3: Recently Created Monthly Payment Records + Activity ── --}}
 <div class="row g-3 mb-4">
 
     {{-- Recent transactions table --}}
     <div class="col-xl-8">
         <div class="ds-card">
             <div class="ds-card-head">
-                <div class="ds-card-title">Recent Transactions</div>
+                <div class="ds-card-title">Recently Created Monthly Payment Records</div>
                 <a href="#" class="btn btn-sm"
                    style="font-size:0.72rem; color:#10b981; border:1px solid rgba(16,185,129,0.3); border-radius:7px; padding:4px 12px; background:rgba(16,185,129,0.05); text-decoration:none;">
                    View All <i class="bi bi-arrow-right ms-1"></i>
@@ -972,11 +972,11 @@
                                 <td>₹{{ number_format($calculationSummary['total_collected'] ?? 0, 2) }}</td>
                             </tr>
                             <tr>
-                                <th class="fw-bold text-danger">Total Pending</th>
+                                <th class="fw-bold text-danger">Current Month Pending</th>
                                 <td class="fw-bold text-danger">₹{{ number_format($calculationSummary['total_pending'] ?? 0, 2) }}</td>
                             </tr>
                             <tr>
-                                <th>Pending (Alternative)</th>
+                                <th>Current Month Outstanding (Cross-check)</th>
                                 <td>₹{{ number_format($calculationSummary['total_pending_alternative'] ?? 0, 2) }}</td>
                             </tr>
                             <tr>

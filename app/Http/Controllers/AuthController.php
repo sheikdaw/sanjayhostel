@@ -137,7 +137,7 @@ public function submitLogin(Request $request)
 
             return response()->json([
                 'success' => false,
-                'message' => 'Registration failed: ' . $e->getMessage()
+                'message' => 'Registration failed. Please contact support.'
             ], 500);
         }
     }

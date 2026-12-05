@@ -134,7 +134,7 @@ class RoomController extends Controller
             DB::rollBack();
             return response()->json([
                 'success' => false,
-                'message' => 'Failed to create room: ' . $e->getMessage()
+                'message' => 'Failed to create room'
             ], 500);
         }
     }
@@ -233,35 +233,21 @@ class RoomController extends Controller
 
         DB::beginTransaction();
         try {
+            $room = Room::whereKey($id)->lockForUpdate()->firstOrFail();
+            abort_unless(auth()->user()->hasAccessToHostel($room->hostel_id), 403);
+            $room->beds()->lockForUpdate()->get();
+            if ((int) $room->hostel_id !== (int) $request->hostel_id) {
+                DB::rollBack();
+                return response()->json(['success'=>false,'message'=>'Room hostel cannot be changed. Create a new room instead.'], 422);
+            }
             $oldNormal = $room->beds()->where('bed_type', 'NORMAL')->count();
             $oldBunker = $room->beds()->where('bed_type', 'BUNKER')->count();
             $oldTotal  = $oldNormal + $oldBunker;
 
-            if ($newTotal > $oldTotal) {
-                // Increase — add beds
-                $this->addBeds($room, $newNormal, $newBunker, $oldNormal, $oldBunker);
-
-            } elseif ($newTotal < $oldTotal) {
-                // Decrease — remove vacant beds only
-                $result = $this->removeBeds($room, $newNormal, $newBunker, $oldNormal, $oldBunker);
-
-                if (!$result['success']) {
-                    DB::rollBack();
-                    return response()->json([
-                        'success' => false,
-                        'message' => $result['message']
-                    ], 422);
-                }
-            } else {
-                // Same total — rebalance normal/bunker split if changed
-                $result = $this->rebalanceBeds($room, $newNormal, $newBunker, $oldNormal, $oldBunker);
-                if (!$result['success']) {
-                    DB::rollBack();
-                    return response()->json([
-                        'success' => false,
-                        'message' => $result['message']
-                    ], 422);
-                }
+            $result = $this->rebalanceBeds($room, $newNormal, $newBunker, $oldNormal, $oldBunker);
+            if (!$result['success']) {
+                DB::rollBack();
+                return response()->json(['success'=>false,'message'=>$result['message']], 422);
             }
 
             $room->update([
@@ -288,7 +274,7 @@ class RoomController extends Controller
             DB::rollBack();
             return response()->json([
                 'success' => false,
-                'message' => 'Failed to update room: ' . $e->getMessage()
+                'message' => 'Failed to update room'
             ], 500);
         }
     }
@@ -318,6 +304,12 @@ class RoomController extends Controller
 
             DB::beginTransaction();
             try {
+                $room = Room::whereKey($id)->lockForUpdate()->firstOrFail();
+                $room->beds()->lockForUpdate()->get();
+                if ($room->residents()->exists() || $room->beds()->whereHas('residents')->exists() || $room->beds()->where('status','!=','VACANT')->exists()) {
+                    DB::rollBack();
+                    return response()->json(['success'=>false,'message'=>'Room has resident history or unavailable beds.'],422);
+                }
                 $room->beds()->delete();
                 $room->delete();
                 DB::commit();
@@ -334,7 +326,7 @@ class RoomController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'success' => false,
-                'message' => 'Failed to delete room: ' . $e->getMessage()
+                'message' => 'Failed to delete room'
             ], 500);
         }
     }
@@ -370,7 +362,7 @@ class RoomController extends Controller
 
     protected function addBeds(Room $room, int $newNormal, int $newBunker, int $oldNormal, int $oldBunker): void
     {
-        $maxBedNo = (int) ($room->beds()->max('bed_no') ?? 0);
+        $maxBedNo = (int) ($room->beds()->pluck('bed_no')->filter(fn($n) => ctype_digit((string) $n))->map(fn($n) => (int) $n)->max() ?? 0);
 
         $toAddNormal = max(0, $newNormal - $oldNormal);
         for ($i = 0; $i < $toAddNormal; $i++) {
@@ -398,61 +390,14 @@ class RoomController extends Controller
         $normalToRemove = max(0, $oldNormal - $newNormal);
         $bunkerToRemove = max(0, $oldBunker - $newBunker);
 
-        $occupiedNumbers = [];
-
-        if ($normalToRemove > 0) {
-            $normalBeds = Bed::where('room_id', $room->id)
-                ->where('bed_type', 'NORMAL')
-                ->orderByDesc('bed_no')
-                ->limit($normalToRemove)
-                ->get();
-
-            foreach ($normalBeds as $bed) {
-                if ($bed->status === 'OCCUPIED') {
-                    $occupiedNumbers[] = $bed->bed_no;
-                }
+        foreach (['NORMAL'=>$normalToRemove, 'BUNKER'=>$bunkerToRemove] as $type=>$count) {
+            if (!$count) continue;
+            $beds = $room->beds()->where('bed_type', $type)->where('status', 'VACANT')
+                ->whereDoesntHave('residents')->orderByDesc('id')->limit($count)->lockForUpdate()->get();
+            if ($beds->count() !== $count) {
+                return ['success'=>false,'message'=>'Not enough vacant beds without resident history to remove.'];
             }
-        }
-
-        if ($bunkerToRemove > 0) {
-            $bunkerBeds = Bed::where('room_id', $room->id)
-                ->where('bed_type', 'BUNKER')
-                ->orderByDesc('bed_no')
-                ->limit($bunkerToRemove)
-                ->get();
-
-            foreach ($bunkerBeds as $bed) {
-                if ($bed->status === 'OCCUPIED') {
-                    $occupiedNumbers[] = $bed->bed_no;
-                }
-            }
-        }
-
-        if (!empty($occupiedNumbers)) {
-            $list = implode(', ', $occupiedNumbers);
-            return [
-                'success' => false,
-                'message' => "Cannot reduce beds. Bed(s) {$list} are OCCUPIED by residents."
-            ];
-        }
-
-        // Delete them
-        if ($normalToRemove > 0) {
-            Bed::where('room_id', $room->id)
-                ->where('bed_type', 'NORMAL')
-                ->orderByDesc('bed_no')
-                ->limit($normalToRemove)
-                ->get()
-                ->each(fn($b) => $b->delete());
-        }
-
-        if ($bunkerToRemove > 0) {
-            Bed::where('room_id', $room->id)
-                ->where('bed_type', 'BUNKER')
-                ->orderByDesc('bed_no')
-                ->limit($bunkerToRemove)
-                ->get()
-                ->each(fn($b) => $b->delete());
+            foreach ($beds as $bed) $bed->delete();
         }
 
         return ['success' => true, 'message' => 'Beds removed'];

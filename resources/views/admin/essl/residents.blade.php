@@ -438,7 +438,7 @@
         $('.status-btn[data-id="' + id + '"]:not(.permanent)')
             .removeClass('blocked unblocked syncing')
             .addClass(unblocked ? 'unblocked' : 'blocked')
-            .html('<span class="es-status-dot"></span>' + (unblocked ? 'UNBLOCKED' : 'BLOCKED'))
+            .html('<span class="es-status-dot"></span>' + (unblocked ? 'REQUESTED OPEN' : 'REQUESTED CLOSED'))
             .prop('disabled', false);
     }
 
@@ -614,7 +614,7 @@
                         '<th>Hostel</th>' +
                         '<th>Room</th>' +
                         '<th>Bed</th>' +
-                        '<th>Last Sync</th>' +
+                        '<th>Last Request</th>' +
                         '<th>Sync</th>' +
                         '<th>Biometric Access</th>' +
                     '</tr>' +
@@ -631,7 +631,7 @@
                     '<button type="button" class="es-status status-btn ' +
                         (isAllowed ? 'unblocked' : 'blocked') + '" data-id="' + r.id + '">' +
                         '<span class="es-status-dot"></span>' +
-                        (isAllowed ? 'UNBLOCKED' : 'BLOCKED') +
+                        (isAllowed ? 'REQUESTED OPEN' : 'REQUESTED CLOSED') +
                     '</button>';
 
                 syncCell = '<button type="button" class="es-sync-btn sync-btn" data-id="' + r.id + '">' +
@@ -641,7 +641,7 @@
                 accessCell =
                     '<button type="button" class="es-status permanent" disabled ' +
                         'title="Resident is ' + esc(r.status) + '">' +
-                        '<i class="bi bi-lock-fill"></i> BLOCKED (' + esc(r.status) + ')' +
+                        '<i class="bi bi-lock-fill"></i> REQUESTED CLOSED (' + esc(r.status) + ')' +
                     '</button>';
                 syncCell = '<span class="es-muted">—</span>';
             }
@@ -731,7 +731,7 @@
             success: function (res) {
                 btn.prop('disabled', false).html('<i class="bi bi-arrow-repeat"></i> Sync');
 
-                // ✅ Update the status pill (BLOCKED / UNBLOCKED)
+                // ✅ Update the status pill (REQUESTED CLOSED / REQUESTED OPEN)
                 if (typeof res.unblocked !== 'undefined') {
                     setStatusBtn(id, res.unblocked);
                 }

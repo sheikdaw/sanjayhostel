@@ -375,8 +375,8 @@ HTML;
             'email'            => 'nullable|email|max:255',
             'aadhaar_no'       => 'nullable|string|max:20',
             'address'          => 'nullable|string|max:500',
-            'dob'              => 'required|date',
-            'joining_date'     => 'required|date',
+            'dob'              => 'required|date|before:today',
+            'joining_date'     => 'required|date|before_or_equal:today',
             'food_status'      => 'required|in:WITH_FOOD,WITHOUT_FOOD',
             'rent_amount'      => 'required|numeric|min:0',
             'deposit_amount'   => 'nullable|numeric|min:0',
@@ -396,7 +396,14 @@ HTML;
 
         DB::beginTransaction();
         try {
-            $data = $request->except(['profile_image', 'aadhar_document', 'application_document']);
+            $data = collect($validator->validated())->except(['profile_image', 'aadhar_document', 'application_document'])->all();
+            $room = Room::whereKey($data['room_id'])->where('hostel_id', $data['hostel_id'])->first();
+            $bed = Bed::whereKey($data['bed_id'])->lockForUpdate()->first();
+            if (!$room || !$bed || $bed->room_id != $room->id || $bed->status !== 'VACANT' || Resident::where('bed_id', $bed->id)->where('status', 'ACTIVE')->exists()) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'Invalid or unavailable bed allocation.'], 422);
+            }
+
 
             if ($request->hasFile('profile_image')) {
                 $data['profile_image'] = $this->saveFile($request->file('profile_image'), 'profile');
@@ -412,6 +419,7 @@ HTML;
             $data['biometric_access'] = $request->has('biometric_access') ? (bool) $request->biometric_access : true;
             $data['deposit_amount']   = $data['deposit_amount'] ?? 0;
 
+            $data['vacate_date'] = $data['status'] === 'VACATED' ? now()->toDateString() : null;
             $data['employee_code'] = null;
             $resident = Resident::create($data);
             app(ResidentStayService::class)->createFirstStay($resident);
@@ -419,7 +427,9 @@ HTML;
             $employeeCode = $this->ensureUniqueEmployeeCode($employeeCode, $resident->id);
             $resident->update(['employee_code' => $employeeCode]);
 
-            $this->markBedOccupied($resident->bed_id);
+            if ($resident->status === 'ACTIVE') {
+                $this->markBedOccupied($resident->bed_id);
+            }
             $this->updateRoomStatus($resident->room_id);
 
             DB::commit();
@@ -455,7 +465,11 @@ HTML;
 
             return response()->json([
                 'success'  => true,
-                'resident' => $resident,
+                'resident' => array_replace($resident->toArray(), [
+                    'joining_date' => $resident->joining_date?->toDateString(),
+                    'vacate_date' => $resident->vacate_date?->toDateString(),
+                    'dob' => $resident->dob?->toDateString(),
+                ]),
             ]);
         } catch (\Exception $e) {
             return response()->json(['success' => false, 'message' => 'Not found'], 404);
@@ -495,9 +509,9 @@ HTML;
             'email'            => 'nullable|email|max:255',
             'aadhaar_no'       => 'nullable|string|max:20',
             'address'          => 'nullable|string|max:500',
-            'dob'              => 'required|date',
-            'joining_date'     => 'required|date',
-            'vacate_date'      => 'nullable|date',
+            'dob'              => 'required|date|before:today',
+            'joining_date'     => 'required|date|before_or_equal:today',
+            'vacate_date'      => 'nullable|date|after_or_equal:joining_date|before_or_equal:today',
             'food_status'      => 'required|in:WITH_FOOD,WITHOUT_FOOD',
             'rent_amount'      => 'required|numeric|min:0',
             'deposit_amount'   => 'nullable|numeric|min:0',
@@ -518,36 +532,84 @@ HTML;
             return response()->json(['success' => false, 'errors' => $validator->errors()], 422);
         }
 
+        $newFiles = [];
+        $oldFiles = [];
         DB::beginTransaction();
         try {
+            $resident = Resident::whereKey($id)->lockForUpdate()->firstOrFail();
             $oldBedId  = $resident->bed_id;
             $oldRoomId = $resident->room_id;
             $oldStatus = $resident->status;
 
-            $data = $request->except(['profile_image', 'aadhar_document', 'application_document']);
+            $data = collect($validator->validated())->except(['profile_image', 'aadhar_document', 'application_document'])->all();
+            if (!auth()->user()->hasAccessToHostel($data['hostel_id']) || !auth()->user()->hasAccessToHostel($resident->hostel_id)) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'No access'], 403);
+            }
+            $data['joining_date'] = \Illuminate\Support\Carbon::parse($data['joining_date'])->toDateString();
+            $data['vacate_date'] = !empty($data['vacate_date'])
+                ? \Illuminate\Support\Carbon::parse($data['vacate_date'])->toDateString()
+                : null;
+
+            $protectedChanges = [];
+            foreach (['status', 'joining_date', 'vacate_date', 'rent_amount', 'hostel_id'] as $field) {
+                $current = match ($field) {
+                    'joining_date', 'vacate_date' => $resident->{$field}?->toDateString(),
+                    'rent_amount' => round((float) $resident->{$field}, 2),
+                    'hostel_id' => (int) $resident->{$field},
+                    default => $resident->{$field},
+                };
+                $incoming = match ($field) {
+                    'rent_amount' => round((float) $data[$field], 2),
+                    'hostel_id' => (int) $data[$field],
+                    default => $data[$field],
+                };
+                if ($incoming !== $current) $protectedChanges[] = $field;
+            }
+            if ($resident->status === 'VACATED') {
+                foreach (['bed_id', 'room_id'] as $field) {
+                    if ((int) $data[$field] !== (int) $resident->{$field}) $protectedChanges[] = $field;
+                }
+            }
+            if ($protectedChanges) {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Historical changes require a dedicated workflow. Changed fields: ' . implode(', ', $protectedChanges),
+                    'protected_fields' => $protectedChanges,
+                ], 422);
+            }
+            // Never rewrite historical fields during a profile edit.
+            foreach (['status', 'joining_date', 'vacate_date', 'rent_amount', 'hostel_id'] as $field) {
+                unset($data[$field]);
+            }
+            $data['hostel_id'] = $resident->hostel_id;
+            $room = Room::whereKey($data['room_id'])->where('hostel_id', $data['hostel_id'])->first();
+            $bed = Bed::whereKey($data['bed_id'])->lockForUpdate()->first();
+            if (!$room || !$bed || $bed->room_id != $room->id || ($resident->status === 'ACTIVE' && (($bed->id != $resident->bed_id && $bed->status !== 'VACANT') || Resident::where('bed_id', $bed->id)->where('status', 'ACTIVE')->where('id', '!=', $resident->id)->exists()))) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'Invalid or unavailable bed allocation.'], 422);
+            }
+
 
             if ($request->hasFile('profile_image')) {
-                $this->deleteFile($resident->profile_image);
+                $oldFiles[] = $resident->profile_image;
                 $data['profile_image'] = $this->saveFile($request->file('profile_image'), 'profile');
+                $newFiles[] = $data['profile_image'];
             }
             if ($request->hasFile('aadhar_document')) {
-                $this->deleteFile($resident->aadhar_document);
+                $oldFiles[] = $resident->aadhar_document;
                 $data['aadhar_document'] = $this->saveFile($request->file('aadhar_document'), 'aadhar');
+                $newFiles[] = $data['aadhar_document'];
             }
             if ($request->hasFile('application_document')) {
-                $this->deleteFile($resident->application_document);
+                $oldFiles[] = $resident->application_document;
                 $data['application_document'] = $this->saveFile($request->file('application_document'), 'application');
+                $newFiles[] = $data['application_document'];
             }
 
-            $data['biometric_access'] = $request->has('biometric_access') ? (bool) $request->biometric_access : false;
-            $data['deposit_amount']   = $data['deposit_amount'] ?? 0;
-
-            if ($data['status'] === 'VACATED' && empty($data['vacate_date'])) {
-                $data['vacate_date'] = now()->format('Y-m-d');
-            }
-            if ($data['status'] === 'ACTIVE') {
-                $data['vacate_date'] = null;
-            }
+            $data['biometric_access'] = $request->has('biometric_access') ? $request->boolean('biometric_access') : $resident->biometric_access;
+            $data['deposit_amount']   = $data['deposit_amount'] ?? $resident->deposit_amount;
 
             $resident->update($data);
 
@@ -569,16 +631,23 @@ HTML;
             }
 
             DB::commit();
+            foreach ($oldFiles as $file) {
+                try { $this->deleteFile($file); } catch (\Throwable $e) { report($e); }
+            }
 
             return response()->json([
                 'success' => true,
                 'message' => 'Resident updated successfully!',
             ]);
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             DB::rollBack();
+            foreach ($newFiles as $file) {
+                try { $this->deleteFile($file); } catch (\Throwable $cleanup) { report($cleanup); }
+            }
+            report($e);
             return response()->json([
                 'success' => false,
-                'message' => 'Failed to update: ' . $e->getMessage(),
+                'message' => 'Failed to update resident.',
             ], 500);
         }
     }
@@ -601,6 +670,12 @@ HTML;
             }
 
             DB::beginTransaction();
+            $resident = Resident::whereKey($id)->lockForUpdate()->firstOrFail();
+            if ($resident->status !== 'ACTIVE') {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'Already vacated'], 422);
+            }
+            app(ResidentStayService::class)->closeStay($resident, now()->toDateString());
 
             $resident->update([
                 'status'      => 'VACATED',
@@ -660,7 +735,7 @@ HTML;
                 ->lockForUpdate()
                 ->first();
 
-            if (!$bed || $bed->status !== 'VACANT') {
+            if (!$bed || $bed->status !== 'VACANT' || Resident::where('bed_id', $bed->id)->where('status', 'ACTIVE')->exists()) {
                 DB::rollBack();
 
                 return response()->json([
@@ -706,53 +781,142 @@ HTML;
         }
     }
 
-    /* =========================================================
-     |  DESTROY
-     ========================================================= */
+   public function destroy($id)
+{
+    $files = [];
 
-    public function destroy($id)
-    {
-        try {
-            $resident = Resident::findOrFail($id);
+    try {
 
-            if (!auth()->user()->hasAccessToHostel($resident->hostel_id)) {
-                return response()->json(['success' => false, 'message' => 'No access'], 403);
-            }
+        DB::beginTransaction();
 
-            if ($resident->payments()->count() > 0) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Cannot delete — payment history exists. Use "Vacate" instead.',
-                ], 400);
-            }
+        $resident = Resident::whereKey($id)
+            ->lockForUpdate()
+            ->first();
 
-            DB::beginTransaction();
-
-            $bedId  = $resident->bed_id;
-            $roomId = $resident->room_id;
-
-            $this->deleteFile($resident->profile_image);
-            $this->deleteFile($resident->aadhar_document);
-            $this->deleteFile($resident->application_document);
-
-            $resident->delete();
-
-            if ($bedId) {
-                $this->markBedVacant($bedId);
-                $this->updateRoomStatus($roomId);
-            }
-
-            DB::commit();
+        // Check resident exists
+        if (!$resident) {
+            DB::rollBack();
 
             return response()->json([
-                'success' => true,
-                'message' => 'Resident deleted successfully.',
-            ]);
-        } catch (\Exception $e) {
+                'success' => false,
+                'message' => 'Resident not found.',
+            ], 404);
+        }
+
+        // Check admin permission
+        if (!auth()->user()->isAdmin()) {
             DB::rollBack();
-            return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Only admin can delete residents.',
+            ], 403);
+        }
+
+        // Check hostel access
+        if (!auth()->user()->hasAccessToHostel(
+            $resident->hostel_id
+        )) {
+            DB::rollBack();
+
+            return response()->json([
+                'success' => false,
+                'message' => 'No access to this hostel.',
+            ], 403);
+        }
+
+        // Check payment history
+        if ($resident->payments()->exists()) {
+            DB::rollBack();
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Cannot delete resident. Payment history exists. Use Vacate instead.',
+            ], 422);
+        }
+
+        // Check advance / deposit transaction history
+        $hasDepositHistory = DB::table(
+            'resident_deposit_transactions'
+        )
+            ->where('resident_id', $resident->id)
+            ->exists();
+
+        if ($hasDepositHistory) {
+            DB::rollBack();
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Cannot delete resident. Deposit transaction history exists.',
+            ], 422);
+        }
+
+        // Save allocated bed and room
+        $bedId = $resident->bed_id;
+        $roomId = $resident->room_id;
+
+        // Save uploaded file names
+        $files = [
+            $resident->profile_image,
+            $resident->aadhar_document,
+            $resident->application_document,
+        ];
+
+        // Lock bed
+        if ($bedId) {
+            Bed::whereKey($bedId)
+                ->lockForUpdate()
+                ->first();
+        }
+
+        // Delete all resident stay history
+        $resident->stays()->delete();
+
+        // Delete resident
+        if (!$resident->delete()) {
+            throw new \RuntimeException(
+                'Resident deletion failed.'
+            );
+        }
+
+        // Release bed safely
+        if ($bedId) {
+            $this->markBedVacant($bedId);
+        }
+
+        // Update room status
+        if ($roomId) {
+            $this->updateRoomStatus($roomId);
+        }
+
+        DB::commit();
+
+    } catch (\Throwable $e) {
+
+        DB::rollBack();
+
+        report($e);
+
+        return response()->json([
+            'success' => false,
+            'message' => 'Failed to delete resident.',
+        ], 500);
+    }
+
+    // Delete files after successful database commit
+    foreach ($files as $file) {
+        try {
+            $this->deleteFile($file);
+        } catch (\Throwable $e) {
+            report($e);
         }
     }
+
+    return response()->json([
+        'success' => true,
+        'message' => 'Resident and stay history deleted successfully.',
+    ]);
+}
 
     /* =========================================================
      |  REGENERATE EMPLOYEE CODE
@@ -1113,7 +1277,10 @@ HTML;
     protected function markBedVacant($bedId)
     {
         if ($bedId) {
-            Bed::where('id', $bedId)->update(['status' => 'VACANT']);
+            Bed::whereKey($bedId)->lockForUpdate()->first();
+            if (!Resident::where('bed_id', $bedId)->where('status', 'ACTIVE')->exists()) {
+                Bed::whereKey($bedId)->where('status', 'OCCUPIED')->update(['status' => 'VACANT']);
+            }
         }
     }
 

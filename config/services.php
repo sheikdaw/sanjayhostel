@@ -55,6 +55,7 @@ return [
     |--------------------------------------------------------------------------
     */
     'axis' => [
+        'enabled'        => env('AXIS_ENABLED', false),
         'merchant_id'    => env('AXIS_MERCHANT_ID'),
         'merchant_key'   => env('AXIS_MERCHANT_KEY'),
         'secret_key'     => env('AXIS_MERCHANT_SECRET', env('AXIS_SECRET_KEY')),
@@ -64,7 +65,7 @@ return [
                                 ? env('AXIS_BASE_URL')
                                 : env('AXIS_SANDBOX_URL'),
         'payment_url'    => env('AXIS_PAYMENT_URL'),
-        'return_url'     => env('AXIS_RETURN_URL', '/pay/callback/axis'),
+        'return_url'     => env('AXIS_RETURN_URL', '/pay/axis/callback'),
         'cancel_url'     => env('AXIS_CANCEL_URL', '/pay/cancel/axis'),
         'currency'       => env('AXIS_CURRENCY', 'INR'),
     ],

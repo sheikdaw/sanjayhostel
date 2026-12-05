@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Payment;
 use App\Models\Resident;
+use App\Models\ResidentStay;
 use App\Models\Hostel;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -175,81 +176,38 @@ class BulkPaymentController extends Controller
                     $resident = $item['resident'];
                     $data = $item['data'];
 
-                    DB::transaction(function () use ($resident, $data, $month, $year) {
-                        // Recheck to avoid overwriting a payment created after preview.
-                        $exists = Payment::where('resident_id', $resident->id)
-                            ->where('month', $month)
-                            ->where('year', $year)
-                            ->lockForUpdate()
-                            ->exists();
-
-                        if ($exists) {
-                            throw new \RuntimeException(
-                                'A payment already exists for this resident and month.'
-                            );
-                        }
-
-                        $rent = (float) $resident->rent_amount;
-                        $fine = (float) $data['fine'];
-                        $discount = (float) $data['discount'];
-                        $amount = (float) $data['amount'];
-
-                        // Match the existing PaymentController discount behaviour.
-                        $dateDiscount = $this->getDateBasedDiscount(
-                            Carbon::parse($data['payment_date'])
-                        );
-
-                        $totalDiscount = $discount > 0
-                            ? $discount
-                            : $dateDiscount;
-
-                        $payable = max(0, $rent + $fine - $totalDiscount);
-
-                        $cash = $data['transaction_type'] === 'cash' ? $amount : 0;
-                        $upi = $data['transaction_type'] === 'upi' ? $amount : 0;
-
-                        $totalPaid = $cash + $upi;
-                        $balance = max(0, $payable - $totalPaid);
-
-                        if ($totalPaid <= 0) {
-                            $status = 'PENDING';
-                        } elseif ($balance > 0) {
-                            $status = 'PARTIAL';
-                        } else {
-                            $status = 'PAID';
-                        }
-
-                        $receiptNo = 'RCPT-' . now()->format('Ymd') . '-' . strtoupper(Str::random(6));
-
-                        while (Payment::where('receipt_no', $receiptNo)->exists()) {
-                            $receiptNo = 'RCPT-' . now()->format('Ymd') . '-' . strtoupper(Str::random(6));
-                        }
-
-                        Payment::create([
-                            'resident_id' => $resident->id,
-                            'month' => $month,
-                            'year' => $year,
-                            'receipt_no' => $receiptNo,
-
-                            'rent_amount' => $rent,
-                            'discount_amount' => $totalDiscount,
-                            'fine_amount' => $fine,
-
-                            'cash_paid_amount' => $cash,
-                            'upi_paid_amount' => $upi,
-                            'balance_amount' => $balance,
-
-                            'payment_date' => $data['payment_date'],
-                            'transaction_id' => $data['transaction_id'],
-                            'payment_type' => $data['transaction_type'],
-                            'remark' => $data['remark'],
-                            'status' => $status,
-                        ]);
-                    });
-
-                    // Reuse the existing biometric access decision logic.
-                    app(PaymentController::class)
-                        ->syncAccessForBulkImport($resident);
+                    $db = DB::connection();
+                    $lock = 'hostel_public_upi_credit_v1';
+                    if ((int) $db->selectOne('SELECT GET_LOCK(?, 10) AS acquired', [$lock])->acquired !== 1) {
+                        throw new \RuntimeException('Payment system busy; retry later.');
+                    }
+                    try {
+                        $db->transaction(function () use ($resident, $data, $month, $year) {
+                            $fresh = Resident::whereKey($resident->id)->lockForUpdate()->firstOrFail();
+                            if (!auth()->user()->hasAccessToHostel($fresh->hostel_id)) {
+                                throw new \RuntimeException('Hostel access denied.');
+                            }
+                            $payment = Payment::where('resident_id', $fresh->id)->where('month', $month)
+                                ->where('year', $year)->lockForUpdate()->first();
+                            $values = $this->creditValues($fresh, $payment, $data, $month, $year);
+                            if ($payment) {
+                                $payment->update($values);
+                            } else {
+                                Payment::create($values + [
+                                    'resident_id' => $fresh->id, 'month' => $month, 'year' => $year,
+                                    'receipt_no' => 'RCPT-' . now()->format('Ymd') . '-' . strtoupper(Str::random(12)),
+                                ]);
+                            }
+                        });
+                    } finally {
+                        $db->selectOne('SELECT RELEASE_LOCK(?) AS released', [$lock]);
+                    }
+                    // Do not report a committed payment as failed if device sync fails.
+                    try {
+                        app(PaymentController::class)->syncAccessForBulkImport($resident);
+                    } catch (\Throwable $syncError) {
+                        report($syncError);
+                    }
 
                     $imported++;
 
@@ -281,7 +239,7 @@ class BulkPaymentController extends Controller
                         'resident_id' => $item['resident_id'],
                         'resident_name' => $item['resident_name'],
                         'status' => 'FAILED',
-                        'message' => 'Import failed: ' . $e->getMessage(),
+                        'message' => 'Import failed. Check server logs before retrying.',
                     ];
                 }
             }
@@ -434,8 +392,8 @@ class BulkPaymentController extends Controller
                 continue;
             }
 
-            if (!is_numeric($row['amount'] ?? null) || (float) $row['amount'] < 0) {
-                $result['message'] = 'Amount must be a valid non-negative number.';
+            if (!is_numeric($row['amount'] ?? null) || (float) $row['amount'] <= 0) {
+                $result['message'] = 'Amount must be a valid positive number.';
                 $results[] = $result;
                 continue;
             }
@@ -457,6 +415,7 @@ class BulkPaymentController extends Controller
 
             try {
                 $rawDate = $row['date'] ?? null;
+                if ($rawDate === null || trim((string) $rawDate) === '') { throw new \RuntimeException('Missing date'); }
 
                 if (is_numeric($rawDate)) {
                     $paymentDate = Carbon::instance(
@@ -466,26 +425,14 @@ class BulkPaymentController extends Controller
                     $paymentDate = Carbon::parse($rawDate);
                 }
 
-                if ($paymentDate->month !== $month || $paymentDate->year !== $year) {
-                    $result['message'] = 'Payment date does not match the selected month and year.';
+                if ($paymentDate->isAfter(now()->endOfDay())) {
+                    $result['message'] = 'Payment date cannot be in the future.';
                     $results[] = $result;
                     continue;
                 }
 
             } catch (\Throwable $e) {
                 $result['message'] = 'Invalid payment date.';
-                $results[] = $result;
-                continue;
-            }
-
-            $alreadyPaid = Payment::where('resident_id', $resident->id)
-                ->where('month', $month)
-                ->where('year', $year)
-                ->exists();
-
-            if ($alreadyPaid) {
-                $result['status'] = 'SKIPPED';
-                $result['message'] = 'A payment already exists for this resident and month.';
                 $results[] = $result;
                 continue;
             }
@@ -506,10 +453,59 @@ class BulkPaymentController extends Controller
                 'remark' => trim((string) ($row['remark'] ?? '')) ?: 'Bulk payment import',
             ];
 
+            try {
+                $payment = Payment::where('resident_id', $resident->id)->where('month', $month)->where('year', $year)->first();
+                $this->creditValues($resident, $payment, $result['data'], $month, $year);
+            } catch (\RuntimeException $e) {
+                $result['status'] = 'SKIPPED';
+                $result['message'] = $e->getMessage();
+            }
             $results[] = $result;
         }
 
         return $results;
+    }
+
+    private function creditValues(Resident $resident, ?Payment $payment, array $data, int $month, int $year): array
+    {
+        $start = Carbon::create($year, $month, 1)->startOfMonth();
+        $end = $start->copy()->endOfMonth();
+        if (!$payment && !ResidentStay::where('resident_id', $resident->id)
+            ->whereDate('join_date', '<=', $end->toDateString())
+            ->where(fn($q) => $q->whereNull('vacate_date')->orWhereDate('vacate_date', '>=', $start->toDateString()))->exists()) {
+            throw new \RuntimeException('No stay in selected rent month.');
+        }
+        $paise = static fn($v) => (int) round((float) $v * 100);
+        foreach (['amount', 'fine', 'discount'] as $key) {
+            $v = (float) $data[$key];
+            if (!is_finite($v) || $v < 0 || $v > 99999999 || abs($v * 100 - round($v * 100)) > 0.00001) {
+                throw new \RuntimeException('Invalid monetary precision or amount.');
+            }
+        }
+        $rent = $paise($payment ? $payment->rent_amount : ResidentStay::rentForMonth($resident->id, $start));
+        $fine = $paise($payment ? $payment->fine_amount : $data['fine']);
+        $discount = $paise($payment ? $payment->discount_amount : ($data['discount'] > 0 ? $data['discount'] : $this->getDateBasedDiscount(Carbon::parse($data['payment_date']))));
+        if ($payment && (($data['fine'] > 0 && $paise($data['fine']) !== $fine) || ($data['discount'] > 0 && $paise($data['discount']) !== $discount))) {
+            throw new \RuntimeException('Existing fine/discount differs; reconcile separately.');
+        }
+        $cash = $paise($payment->cash_paid_amount ?? 0);
+        $upi = $paise($payment->upi_paid_amount ?? 0);
+        $due = $rent + $fine - $discount - $cash - $upi;
+        $amount = $paise($data['amount']);
+        if ($due <= 0 || strtoupper((string) ($payment->status ?? '')) === 'PAID') throw new \RuntimeException('Month already paid.');
+        if ($amount <= 0 || $amount > $due) throw new \RuntimeException('Amount exceeds balance or is invalid.');
+        $ref = strtoupper(trim((string) $data['transaction_id']));
+        // Require a unique receipt reference for cash too, to prevent repeated imports.
+        if (!preg_match('/^[A-Z0-9-]{6,100}$/D', $ref)) throw new \RuntimeException('Enter a unique UTR or cash receipt reference (6–100 characters).');
+        if (Payment::whereRaw("FIND_IN_SET(?, REPLACE(UPPER(COALESCE(transaction_id, '')), ' ', '')) > 0", [$ref])->exists()) throw new \RuntimeException('Transaction reference already used.');
+        $refs = trim(($payment->transaction_id ?? '') . ',' . $ref, ',');
+        if (strlen($refs) > 255) throw new \RuntimeException('Transaction reference column limit reached.');
+        if ($data['transaction_type'] === 'cash') $cash += $amount; else $upi += $amount;
+        $remark = trim(($payment->remark ?? '') . "\n" . $data['payment_date'] . ' | ' . strtoupper($data['transaction_type']) . ' | INR ' . number_format($amount / 100, 2, '.', '') . ' | ' . $ref . ' | Admin bulk import | ' . $data['remark']);
+        return ['rent_amount'=>$rent/100, 'fine_amount'=>$fine/100, 'discount_amount'=>$discount/100,
+            'cash_paid_amount'=>$cash/100, 'upi_paid_amount'=>$upi/100, 'balance_amount'=>($due-$amount)/100,
+            'status'=>$due === $amount ? 'PAID' : 'PARTIAL', 'payment_type'=>$cash && $upi ? 'both' : ($cash ? 'cash' : 'upi'),
+            'transaction_id'=>$refs, 'remark'=>$remark, 'payment_date'=>$data['payment_date']];
     }
 
     /**

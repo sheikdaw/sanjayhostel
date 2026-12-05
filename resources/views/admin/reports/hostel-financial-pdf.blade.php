@@ -109,7 +109,7 @@
                     <tr class="room">
                         <td>Room {{ $room['room_no'] }}</td>
                         <td class="center">
-                            <span class="badge active">{{ $room['persons'] }} active</span>
+                            <span class="badge billed residents">{{ $room['persons'] }} billed residents</span>
                             <span class="badge vacant">{{ $room['vacant_beds'] }} vacant</span>
                         </td>
                         <td class="right">{{ number_format($room['expected'], 2) }}</td>
@@ -128,7 +128,7 @@
                                 @if(!empty($bed['bed_type']))
                                     <span style="color:#888;">({{ $bed['bed_type'] }})</span>
                                 @endif
-                                @if($bed['status'] === 'OCCUPIED')
+                                @if(!empty($bed['resident_id']))
                                     — {{ $bed['name'] }}
                                     <span style="color:#888;">({{ $bed['code'] }})</span>
                                 @endif
@@ -153,7 +153,7 @@
                 <tr class="hostel">
                     <td>HOSTEL TOTAL</td>
                     <td class="center">
-                        {{ $hostel['persons'] }} active / {{ $hostel['vacant_beds'] }} vacant
+                        {{ $hostel['persons'] }} billed residents / {{ $hostel['vacant_beds'] }} vacant
                     </td>
                     <td class="right">{{ number_format($hostel['expected'], 2) }}</td>
                     <td class="right">{{ number_format($hostel['collected'], 2) }}</td>
@@ -172,7 +172,7 @@
         <tr class="total">
             <td>GRAND TOTAL</td>
             <td class="center">
-                {{ $report['totals']['persons'] }} active / {{ $report['totals']['vacant_beds'] ?? 0 }} vacant
+                {{ $report['totals']['persons'] }} billed residents / {{ $report['totals']['vacant_beds'] ?? 0 }} vacant
             </td>
             <td class="right">{{ number_format($report['totals']['expected'], 2) }}</td>
             <td class="right">{{ number_format($report['totals']['collected'], 2) }}</td>
