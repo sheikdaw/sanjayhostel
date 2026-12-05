@@ -43,6 +43,7 @@ class BedController extends Controller
      */
     public function store(Request $request)
     {
+        $this->normalizeBedNumber($request);
         $validator = Validator::make($request->all(), [
             'room_id' => [
                 'required', 'exists:rooms,id',
@@ -54,7 +55,13 @@ class BedController extends Controller
                 },
             ],
             'bed_no'   => [
-                'required', 'string', 'max:20',
+                 'bail', 'required', 'string', 'max:20',
+                function ($attribute, $value, $fail) use ($request) {
+                    $prefix = $request->input('bed_type') === 'BUNKER' ? 'B-' : 'N-';
+                    if (!preg_match('/^' . $prefix . '[1-9][0-9]*$/D', $value)) {
+                        $fail('Bed number must follow ' . $prefix . '1 format.');
+                    }
+                },
                 \Illuminate\Validation\Rule::unique('beds')->where(function ($q) use ($request) {
                     return $q->where('room_id', $request->room_id);
                 })
@@ -77,6 +84,10 @@ class BedController extends Controller
             if ($room->roomType->sharing_count > 0 && $room->beds()->count() >= $room->roomType->sharing_count) {
                 DB::rollBack();
                 return response()->json(['success'=>false,'message'=>'Room capacity reached. Change room type first.'],422);
+            }
+            if ($room->beds()->where('bed_no', $request->bed_no)->exists()) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'errors' => ['bed_no' => ['Bed number already exists in this room.']]], 422);
             }
             $bed = Bed::create($validator->validated());
             $bed->load(['room.hostel', 'room.roomType']);
@@ -134,6 +145,7 @@ class BedController extends Controller
      */
     public function update(Request $request, $id)
     {
+        $this->normalizeBedNumber($request);
         $bed = Bed::with('room')->findOrFail($id);
 
         if (!auth()->user()->hasAccessToHostel($bed->room->hostel_id)) {
@@ -145,7 +157,13 @@ class BedController extends Controller
 
         $validator = Validator::make($request->all(), [
             'bed_no'   => [
-                'required', 'string', 'max:20',
+                 'bail', 'required', 'string', 'max:20',
+                function ($attribute, $value, $fail) use ($request) {
+                    $prefix = $request->input('bed_type') === 'BUNKER' ? 'B-' : 'N-';
+                    if (!preg_match('/^' . $prefix . '[1-9][0-9]*$/D', $value)) {
+                        $fail('Bed number must follow ' . $prefix . '1 format.');
+                    }
+                },
                 \Illuminate\Validation\Rule::unique('beds')->where(function ($q) use ($bed) {
                     return $q->where('room_id', $bed->room_id);
                 })->ignore($id)
@@ -180,7 +198,10 @@ class BedController extends Controller
                 DB::rollBack();
                 return response()->json(['success'=>false,'message'=>'Status must match active allocation; historical bed type cannot be changed.'],422);
             }
-            $oldType = $bed->bed_type;
+            if (Bed::where('room_id', $bed->room_id)->where('bed_no', $request->bed_no)->where('id', '!=', $bed->id)->exists()) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'errors' => ['bed_no' => ['Bed number already exists in this room.']]], 422);
+            }
             $bed->update($validator->validated());
             $bed->load(['room.hostel', 'room.roomType']);
 
@@ -307,6 +328,18 @@ class BedController extends Controller
                 'success' => false,
                 'message' => 'Failed to update status'
             ], 500);
+        }
+    }
+
+    protected function normalizeBedNumber(Request $request): void
+    {
+        $type = $request->input('bed_type');
+        $number = $request->input('bed_no');
+        if (!in_array($type, ['NORMAL', 'BUNKER'], true) || (!is_string($number) && !is_int($number))) {
+            return;
+        }
+        if (preg_match('/^(?:[NB]-)?([1-9][0-9]*)$/D', strtoupper(trim((string) $number)), $matches)) {
+            $request->merge(['bed_no' => ($type === 'BUNKER' ? 'B-' : 'N-') . $matches[1]]);
         }
     }
 

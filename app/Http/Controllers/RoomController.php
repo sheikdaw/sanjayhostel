@@ -337,52 +337,34 @@ class RoomController extends Controller
 
     protected function createBedsForRoom(Room $room): void
     {
-        $counter = 1;
-
-        // Normal beds
-        for ($i = 0; $i < $room->normal_cot_count; $i++) {
-            Bed::create([
-                'room_id'  => $room->id,
-                'bed_no'   => (string) $counter++,
-                'bed_type' => 'NORMAL',
-                'status'   => 'VACANT',
-            ]);
-        }
-
-        // Bunker beds
-        for ($i = 0; $i < $room->bunker_cot_count; $i++) {
-            Bed::create([
-                'room_id'  => $room->id,
-                'bed_no'   => (string) $counter++,
-                'bed_type' => 'BUNKER',
-                'status'   => 'VACANT',
-            ]);
-        }
+        $this->addBeds($room, (int) $room->normal_cot_count,
+            (int) $room->bunker_cot_count, 0, 0);
     }
 
     protected function addBeds(Room $room, int $newNormal, int $newBunker, int $oldNormal, int $oldBunker): void
     {
-        $maxBedNo = (int) ($room->beds()->pluck('bed_no')->filter(fn($n) => ctype_digit((string) $n))->map(fn($n) => (int) $n)->max() ?? 0);
-
-        $toAddNormal = max(0, $newNormal - $oldNormal);
-        for ($i = 0; $i < $toAddNormal; $i++) {
-            Bed::create([
-                'room_id'  => $room->id,
-                'bed_no'   => (string) ++$maxBedNo,
-                'bed_type' => 'NORMAL',
-                'status'   => 'VACANT',
-            ]);
+        foreach (['NORMAL' => max(0, $newNormal - $oldNormal),
+                  'BUNKER' => max(0, $newBunker - $oldBunker)] as $type => $count) {
+            for ($i = 0; $i < $count; $i++) {
+                Bed::create([
+                    'room_id' => $room->id,
+                    'bed_no' => $this->getNextBedNumber($room, $type),
+                    'bed_type' => $type,
+                    'status' => 'VACANT',
+                ]);
+            }
         }
+    }
 
-        $toAddBunker = max(0, $newBunker - $oldBunker);
-        for ($i = 0; $i < $toAddBunker; $i++) {
-            Bed::create([
-                'room_id'  => $room->id,
-                'bed_no'   => (string) ++$maxBedNo,
-                'bed_type' => 'BUNKER',
-                'status'   => 'VACANT',
-            ]);
+    protected function getNextBedNumber(Room $room, string $type): string
+    {
+        $prefix = $type === 'BUNKER' ? 'B-' : 'N-';
+        $used = $room->beds()->pluck('bed_no')->map(fn ($no) => strtoupper((string) $no))->all();
+        $number = 1;
+        while (in_array($prefix . $number, $used, true)) {
+            $number++;
         }
+        return $prefix . $number;
     }
 
     protected function removeBeds(Room $room, int $newNormal, int $newBunker, int $oldNormal, int $oldBunker): array

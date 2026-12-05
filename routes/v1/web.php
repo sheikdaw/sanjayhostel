@@ -100,7 +100,7 @@ Route::middleware(['auth', \App\Http\Middleware\ActiveStaff::class])->prefix('ad
     Route::get('/dashboard', [AdminController::class, 'dashboard'])->name('dashboard');
 
     // ----- Hostels -----
-    Route::middleware(\App\Http\Middleware\ActiveStaff::class.':admin')->prefix('hostels')->name('hostels.')->group(function () {
+    Route::middleware(\App\Http\Middleware\ActiveStaff::class . ':admin')->prefix('hostels')->name('hostels.')->group(function () {
         Route::get('/',               [AdminHostelController::class, 'index'])->name('index');
         Route::post('/',              [AdminHostelController::class, 'store'])->name('store');
         Route::get('/{id}',           [AdminHostelController::class, 'show'])->name('show');
@@ -110,7 +110,7 @@ Route::middleware(['auth', \App\Http\Middleware\ActiveStaff::class])->prefix('ad
     });
 
     // ----- Room Types -----
-    Route::middleware(\App\Http\Middleware\ActiveStaff::class.':admin')->prefix('room-types')->name('room-types.')->group(function () {
+    Route::middleware(\App\Http\Middleware\ActiveStaff::class . ':admin')->prefix('room-types')->name('room-types.')->group(function () {
         Route::get('/',               [RoomTypeController::class, 'index'])->name('index');
         Route::post('/',              [RoomTypeController::class, 'store'])->name('store');
         Route::get('/{id}',           [RoomTypeController::class, 'show'])->name('show');
@@ -218,7 +218,7 @@ Route::middleware(['auth', \App\Http\Middleware\ActiveStaff::class])->prefix('ad
     });
 
 
-    Route::middleware(\App\Http\Middleware\ActiveStaff::class.':admin')->prefix('users')->name('users.')->group(function () {
+    Route::middleware(\App\Http\Middleware\ActiveStaff::class . ':admin')->prefix('users')->name('users.')->group(function () {
         Route::get('/',                     [AdminUserController::class, 'index'])->name('index');
         Route::post('/',                    [AdminUserController::class, 'store'])->name('store');
         Route::get('/{id}',                 [AdminUserController::class, 'show'])->name('show');
@@ -271,7 +271,7 @@ Route::post('/pay/{encodedHostelId}/initiate', [PublicPaymentController::class, 
 | Essl / Biometric Routes
 |--------------------------------------------------------------------------
 */
-Route::middleware(['auth', \App\Http\Middleware\ActiveStaff::class.':admin'])
+Route::middleware(['auth', \App\Http\Middleware\ActiveStaff::class . ':admin'])
     ->prefix('admin/essl')
     ->name('admin.essl.')
     ->group(function () {
@@ -306,9 +306,14 @@ Route::post('/self-pay/{encodedHostelId}/submit', [PublicPaymentController::clas
     ->middleware('throttle:5,1')->name('public.self-pay.submit');
 
 // Resident security deposit ledger (Phase 5)
-Route::middleware(['auth', \App\Http\Middleware\ActiveStaff::class])->prefix('admin/deposits')->name('admin.deposits.')->group(function () {
-    Route::get('/', [\App\Http\Controllers\ResidentDepositController::class,'index'])->name('index');
-    Route::get('/{resident}', [\App\Http\Controllers\ResidentDepositController::class,'show'])->name('show');
-    Route::post('/{resident}', [\App\Http\Controllers\ResidentDepositController::class,'store'])->name('store');
+Route::middleware(['auth', \App\Http\Middleware\ActiveStaff::class])->prefix('  ')->name('admin.deposits.')->group(function () {
+    Route::get('/', [\App\Http\Controllers\ResidentDepositController::class, 'index'])->name('index');
+    Route::get('/{resident}', [\App\Http\Controllers\ResidentDepositController::class, 'show'])->name('show');
+    Route::post('/{resident}', [\App\Http\Controllers\ResidentDepositController::class, 'store'])->name('store');
 });
+
+Route::get('/self-profile/{encodedHostelId}', [\App\Http\Controllers\PublicProfileController::class,'show'])->name('public.self-profile.show');
+Route::post('/self-profile/{encodedHostelId}/lookup', [\App\Http\Controllers\PublicProfileController::class,'lookup'])->middleware('throttle:3,5')->block(10,10)->name('public.self-profile.lookup');
+Route::post('/self-profile/{encodedHostelId}/verify', [\App\Http\Controllers\PublicProfileController::class,'verify'])->middleware('throttle:5,5')->block(10,10)->name('public.self-profile.verify');
+Route::post('/self-profile/{encodedHostelId}/update', [\App\Http\Controllers\PublicProfileController::class,'update'])->middleware('throttle:5,5')->block(10,10)->name('public.self-profile.update');
 
