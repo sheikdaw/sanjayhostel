@@ -55,10 +55,9 @@ class PublicProfileController extends Controller
         $r = Resident::whereKey($s['id'])->where('hostel_id', $hostel->id)->where('status', 'ACTIVE')->firstOrFail();
         abort_unless((string)$r->email === $s['old_email'] && $r->phone === $s['phone'], 403, 'Profile changed. Search again.');
         $action = $request->action;
+        abort_if($action === 'add', 403, 'Contact the hostel office to register your email securely.');
         $has = trim($s['old_email']) !== '';
         $limit = 'profile-mail:' . $r->id;
-        abort_if(RateLimiter::tooManyAttempts($limit, 5), 429, 'Try again later.');
-        RateLimiter::hit($limit, 300);
         if ($action === 'add') {
             abort_if($has, 422, 'Email already registered.');
             $request->validate(['email' => 'required|email:rfc|max:255']);
@@ -72,6 +71,11 @@ class PublicProfileController extends Controller
             $email = trim($s['old_email']);
         }
         abort_unless(filter_var($email, FILTER_VALIDATE_EMAIL), 422, 'Invalid email. Contact the office.');
+        if (RateLimiter::tooManyAttempts($limit, 5)) {
+            $seconds = max(1, RateLimiter::availableIn($limit));
+            return response()->json(['message' => 'Please wait before requesting another OTP.', 'retry_after' => $seconds], 429)->header('Retry-After', (string)$seconds);
+        }
+        RateLimiter::hit($limit, 300);
         $otp = (string)random_int(100000, 999999);
         unset($s['hash'], $s['verified']);
         $request->session()->put($key, $s);
@@ -112,10 +116,10 @@ class PublicProfileController extends Controller
             $s['change_authorized_until'] = time() + 600;
             $s['lookup_expires'] = time() + 600;
             $request->session()->put($key, $s);
-            return response()->json(['change_email' => true]);
+            return response()->json(['change_email' => true, 'csrf_token' => $request->session()->token()]);
         }
-        $request->session()->put($key, ['id' => $r->id, 'verified' => true, 'expires' => time() + 600, 'email' => $r->email, 'phone' => $r->phone]);
-        return response()->json($this->profileData($r))->header('Cache-Control', 'no-store');
+        $request->session()->put($key, ['id' => $r->id, 'verified' => true, 'expires' => time() + 900, 'email' => $r->email, 'phone' => $r->phone]);
+        return response()->json(array_merge($this->profileData($r), ['csrf_token' => $request->session()->token()]))->header('Cache-Control', 'no-store');
     }
     private function profileData(Resident $resident): array
     {

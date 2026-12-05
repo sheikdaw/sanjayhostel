@@ -53,56 +53,41 @@
 <body>
     <main class="card shell shadow-lg border-0">
         <header class="head">
-            <div class="gold fs-6 fw-bold">RESIDENT SERVICES</div>
+            <div class="gold fw-bold">RESIDENT SERVICE</div>
             <h1 class="h4 mt-2">{{ $hostel->hostel_name }}</h1>
             <p class="mb-0">Update your profile photo</p>
         </header>
         <section class="p-4">
-            <div id="notice" role="alert" class="alert d-none">
-            </div>
-            <form id="lookup">
-                <label class="form-label" for="phone">Registered mobile number</label>
-                <input class="form-control form-control-lg" id="phone" name="phone" type="tel" required
-                    autocomplete="tel" maxlength="20">
-                <button class="btn btn-primary w-100 mt-3">Find resident</button>
+            <div id="notice" role="alert" class="alert d-none"></div>
+            <form id="lookup"><label for="phone" class="form-label">Registered mobile number</label><input
+                    id="phone" name="phone" type="tel" class="form-control form-control-lg" required
+                    autocomplete="tel" maxlength="20"><button class="btn btn-primary w-100 mt-3">Find resident</button>
             </form>
             <form id="emailForm" class="d-none mt-3">
-                <p id="emailStatus">
-                </p>
-                <input type="hidden" name="action" id="action">
-                <div id="emailFields" class="d-none">
-                    <label for="email">New email address</label>
-                    <input type="email" name="email" id="email" class="form-control" autocomplete="email"
-                        maxlength="255" placeholder="Enter your email address" disabled>
-                </div>
-                <button id="sendOtp" class="btn btn-primary w-100 mt-3">Send OTP</button>
-                <button type="button" id="changeEmail" class="btn btn-outline-primary w-100 mt-2 d-none">Update
-                    Email</button>
+                <p id="emailStatus"></p><input type="hidden" name="action" id="action">
+                <div id="emailFields" class="d-none"><label for="email">New email address</label><input
+                        type="email" name="email" id="email" class="form-control" maxlength="255" disabled>
+                </div><button id="sendOtp" class="btn btn-primary w-100 mt-3">Send OTP</button><button type="button"
+                    id="changeEmail" class="btn btn-outline-primary w-100 mt-2">Update Email</button>
             </form>
-            <form id="verify" class="d-none mt-3">
-                <label for="otp" class="form-label">Email verification code</label>
-                <input id="otp" name="otp" class="form-control" inputmode="numeric"
-                    autocomplete="one-time-code" pattern="[0-9]{6}" required>
-                <button class="btn btn-primary w-100 mt-3">Verify</button>
+            <form id="verify" class="d-none mt-3"><label for="otp" class="form-label">Email verification
+                    code</label><input id="otp" name="otp" class="form-control" inputmode="numeric"
+                    autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required><button
+                    class="btn btn-primary w-100 mt-3">Verify</button><button type="button" id="resend"
+                    class="btn btn-outline-primary w-100 mt-2">Resend OTP</button></form>
+            <form id="upload" class="d-none text-center" enctype="multipart/form-data"><img id="preview"
+                    class="photo d-none mb-3" alt="Profile preview">
+                <h2 id="name" class="h5"></h2>
+                <p id="room" class="text-secondary"></p>
+                <div class="border rounded-3 p-3 text-start"><label for="photo" class="form-label fw-semibold">Choose
+                        your profile photo</label><input id="photo" name="profile_image" type="file"
+                        class="form-control" accept="image/jpeg,image/png,image/webp" required><small
+                        class="text-secondary">Camera or gallery · JPG, PNG, WEBP · up to 10 MB. Automatically
+                        compressed.</small></div><button class="btn btn-primary w-100 mt-3">Save profile photo</button>
             </form>
-            <form id="upload" class="d-none text-center" enctype="multipart/form-data">
-                <img id="preview" class="photo d-none mb-3" alt="Profile preview">
-                <h2 id="name" class="h5">
-                </h2>
-                <p id="room" class="text-secondary">
-                </p>
-                <div class="border rounded-3 p-3 text-start">
-                    <label for="photo" class="form-label fw-semibold">Choose your profile photo</label>
-                    <input id="photo" name="profile_image" type="file" class="form-control"
-                        accept="image/jpeg,image/png,image/webp" required>
-                    <small class="text-secondary">Camera or gallery · JPG, PNG, WEBP · up to 10 MB. Automatically
-                        compressed.</small>
-                </div>
-                <button class="btn btn-primary w-100 mt-3">Save profile photo</button>
-            </form>
-            <p class="small text-secondary text-center mt-4 mb-0">New or changed email is saved only after OTP
-                verification. Your existing photo stays until you save a replacement.</p>
-            <a href="" class="d-block text-center mt-3">Start again</a>
+            <p class="small text-secondary text-center mt-4 mb-0">Your existing photo stays until you save a
+                replacement. Contact the office if your email is not registered.</p><a href=""
+                class="d-block text-center mt-3">Start again</a>
         </section>
     </main>
     <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
@@ -115,59 +100,115 @@
         };
         $.ajaxSetup({
             headers: {
-                'X-CSRF-TOKEN': $('meta[name=csrf-token]').attr('content'),
-                'Accept': 'application/json'
+                Accept: 'application/json'
+            },
+            beforeSend(xhr) {
+                xhr.setRequestHeader('X-CSRF-TOKEN', $('meta[name="csrf-token"]').attr('content'));
             }
         });
+        let busy = false,
+            retryUntil = 0,
+            timer, previewUrl;
 
         function notice(msg, ok) {
             $('#notice').removeClass('d-none alert-danger alert-success').addClass(ok ? 'alert-success' : 'alert-danger')
                 .text(msg);
         }
 
+        function buttons() {
+            $('form button').prop('disabled', busy);
+            if (retryUntil > Date.now()) $('#sendOtp,#changeEmail,#resend').prop('disabled', true);
+            if ($('#upload').data('saved')) $('#upload button').prop('disabled', true);
+        }
+
+        function cooldown(seconds) {
+            retryUntil = Date.now() + seconds * 1000;
+            clearInterval(timer);
+            const tick = () => {
+                const left = Math.max(0, Math.ceil((retryUntil - Date.now()) / 1000));
+                $('#resend').text(left ? 'Resend OTP (' + left + 's)' : 'Resend OTP');
+                buttons();
+                if (!left) clearInterval(timer);
+            };
+            tick();
+            timer = setInterval(tick, 1000);
+        }
+
         function send(form, url, done) {
-            const btn = $(form).find('button');
-            btn.prop('disabled', true);
+            if (busy) return;
+            busy = true;
+            buttons();
+            $('#notice').addClass('d-none');
             $.ajax({
-                    url: url,
-                    method: 'POST',
-                    data: new FormData(form),
-                    processData: false,
-                    contentType: false
-                }).done(done).fail(x => notice(x.responseJSON?.message || 'Request failed. Please try again.', false))
-                .always(() => btn.prop('disabled', false));
+                url,
+                method: 'POST',
+                data: new FormData(form),
+                processData: false,
+                contentType: false,
+                timeout: 60000
+            }).done(r => {
+                if (r.csrf_token) $('meta[name="csrf-token"]').attr('content', r.csrf_token);
+                done(r);
+            }).fail(x => {
+                const r = x.responseJSON || {};
+                if (x.status === 419) {
+                    notice('Session expired. Select Start again and verify your email again.', false);
+                } else if (x.status === 429) {
+                    const seconds = Math.max(1, Number(x.getResponseHeader('Retry-After') || r.retry_after) || 60);
+                    if (url === urls.send) cooldown(seconds);
+                    notice('Too many attempts. Please retry after ' + seconds + ' seconds.', false);
+                } else if (x.status === 413) {
+                    notice('Photo too large. Choose a smaller image.', false);
+                } else {
+                    notice(Object.values(r.errors || {}).flat().join(' ') || r.message ||
+                        'Request failed. Please try again.', false);
+                }
+            }).always(() => {
+                busy = false;
+                buttons();
+            });
         }
 
         function mode(action) {
             $('#action').val(action);
-            const add = action === 'add',
-                fresh = action === 'new';
-            $('#emailFields').toggleClass('d-none', !(add || fresh));
-            $('#email').prop('disabled', !(add || fresh)).prop('required', add || fresh);
+            const fresh = action === 'new';
+            $('#emailFields').toggleClass('d-none', !fresh);
+            $('#email').prop('disabled', !fresh).prop('required', fresh);
             $('#changeEmail').toggleClass('d-none', action !== 'existing');
-            $('#sendOtp').text(add ? 'Add Email & Send OTP' : fresh ? 'Update Email & Send OTP' : 'Send OTP');
-            $('#emailStatus').text(add ? 'Email not registered' : fresh ? 'Enter your new email' :
-                'Registered email available');
+            $('#sendOtp').text(fresh ? 'Update Email & Send OTP' : 'Send OTP');
+            $('#emailStatus').text(fresh ? 'Enter your new email' : 'Registered email available');
             $('#emailForm').removeClass('d-none');
         }
         $('#lookup').on('submit', function(e) {
             e.preventDefault();
             send(this, urls.lookup, r => {
+                if (!r.has_email) {
+                    notice('No registered email. Contact the hostel office to register it securely.',
+                    false);
+                    return;
+                }
                 $('#lookup').addClass('d-none');
-                mode(r.has_email ? 'existing' : 'add');
+                mode('existing');
             });
         });
         $('#changeEmail').on('click', function() {
+            if (busy || retryUntil > Date.now()) return;
             $('#action').val('change');
             $('#emailForm').trigger('submit');
         });
         $('#emailForm').on('submit', function(e) {
             e.preventDefault();
+            if (retryUntil > Date.now() || !this.reportValidity()) return;
             send(this, urls.send, r => {
                 notice(r.message, true);
                 $('#emailForm').addClass('d-none');
                 $('#verify').removeClass('d-none');
+                $('#otp').val('').trigger('focus');
+                cooldown(30);
             });
+        });
+        $('#resend').on('click', function() {
+            if (!busy && retryUntil <= Date.now()) $('#emailForm').trigger('submit');
         });
 
         function showProfile(r) {
@@ -188,10 +229,14 @@
                 } else showProfile(r);
             });
         });
-        let previewUrl;
         $('#photo').on('change', function() {
             if (previewUrl) URL.revokeObjectURL(previewUrl);
             if (this.files[0]) {
+                if (this.files[0].size > 10 * 1024 * 1024) {
+                    this.value = '';
+                    notice('Choose a photo up to 10 MB.', false);
+                    return;
+                }
                 previewUrl = URL.createObjectURL(this.files[0]);
                 $('#preview').attr('src', previewUrl).removeClass('d-none');
             }
@@ -200,9 +245,10 @@
             e.preventDefault();
             send(this, urls.upload, r => {
                 notice(r.message, true);
+                if (previewUrl) URL.revokeObjectURL(previewUrl);
                 $('#preview').attr('src', r.photo).removeClass('d-none');
                 $('#photo').prop('disabled', true);
-                $('#upload button').remove();
+                $('#upload').data('saved', true);
             });
         });
     </script>
