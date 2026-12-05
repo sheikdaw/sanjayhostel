@@ -53,7 +53,7 @@
 <body>
     <main class="card shell shadow-lg border-0">
         <header class="head">
-            <div class="gold fw-bold">RESIDENT SERVICE</div>
+            <div class="gold fw-bold">RESIDENT SERVICES</div>
             <h1 class="h4 mt-2">{{ $hostel->hostel_name }}</h1>
             <p class="mb-0">Update your profile photo</p>
         </header>
@@ -86,7 +86,7 @@
                         compressed.</small></div><button class="btn btn-primary w-100 mt-3">Save profile photo</button>
             </form>
             <p class="small text-secondary text-center mt-4 mb-0">Your existing photo stays until you save a
-                replacement. Contact the office if your email is not registered.</p><a href=""
+                replacement. New or changed email is saved only after OTP verification.</p><a href=""
                 class="d-block text-center mt-3">Start again</a>
         </section>
     </main>
@@ -171,24 +171,22 @@
 
         function mode(action) {
             $('#action').val(action);
-            const fresh = action === 'new';
-            $('#emailFields').toggleClass('d-none', !fresh);
-            $('#email').prop('disabled', !fresh).prop('required', fresh);
+            const add = action === 'add',
+                fresh = action === 'new',
+                needsEmail = add || fresh;
+            $('#emailFields').toggleClass('d-none', !needsEmail);
+            $('#email').prop('disabled', !needsEmail).prop('required', needsEmail);
             $('#changeEmail').toggleClass('d-none', action !== 'existing');
-            $('#sendOtp').text(fresh ? 'Update Email & Send OTP' : 'Send OTP');
-            $('#emailStatus').text(fresh ? 'Enter your new email' : 'Registered email available');
+            $('#sendOtp').text(add ? 'Add Email & Send OTP' : fresh ? 'Update Email & Send OTP' : 'Send OTP');
+            $('#emailStatus').text(add ? 'Email not registered. Enter your email.' : fresh ? 'Enter your new email' :
+                'Registered email available');
             $('#emailForm').removeClass('d-none');
         }
         $('#lookup').on('submit', function(e) {
             e.preventDefault();
             send(this, urls.lookup, r => {
-                if (!r.has_email) {
-                    notice('No registered email. Contact the hostel office to register it securely.',
-                    false);
-                    return;
-                }
                 $('#lookup').addClass('d-none');
-                mode('existing');
+                mode(r.has_email ? 'existing' : 'add');
             });
         });
         $('#changeEmail').on('click', function() {

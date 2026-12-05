@@ -55,7 +55,6 @@ class PublicProfileController extends Controller
         $r = Resident::whereKey($s['id'])->where('hostel_id', $hostel->id)->where('status', 'ACTIVE')->firstOrFail();
         abort_unless((string)$r->email === $s['old_email'] && $r->phone === $s['phone'], 403, 'Profile changed. Search again.');
         $action = $request->action;
-        abort_if($action === 'add', 403, 'Contact the hostel office to register your email securely.');
         $has = trim($s['old_email']) !== '';
         $limit = 'profile-mail:' . $r->id;
         if ($action === 'add') {
