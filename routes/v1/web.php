@@ -310,3 +310,5 @@ Route::get('/self-profile/{encodedHostelId}', [\App\Http\Controllers\PublicProfi
 Route::post('/self-profile/{encodedHostelId}/lookup', [\App\Http\Controllers\PublicProfileController::class,'lookup'])->middleware('throttle:3,5')->block(10,10)->name('public.self-profile.lookup');
 Route::post('/self-profile/{encodedHostelId}/verify', [\App\Http\Controllers\PublicProfileController::class,'verify'])->middleware('throttle:5,5')->block(10,10)->name('public.self-profile.verify');
 Route::post('/self-profile/{encodedHostelId}/update', [\App\Http\Controllers\PublicProfileController::class,'update'])->middleware('throttle:5,5')->block(10,10)->name('public.self-profile.update');
+
+Route::post('/self-profile/{encodedHostelId}/send-otp', [\App\Http\Controllers\PublicProfileController::class,'sendOtp'])->middleware('throttle:5,5')->block(10,10)->name('public.self-profile.send');
