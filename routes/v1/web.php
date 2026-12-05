@@ -306,9 +306,42 @@ Route::post('/self-pay/{encodedHostelId}/submit', [PublicPaymentController::clas
     ->middleware('throttle:5,1')->name('public.self-pay.submit');
 
 
-Route::get('/self-profile/{encodedHostelId}', [\App\Http\Controllers\PublicProfileController::class,'show'])->name('public.self-profile.show');
-Route::post('/self-profile/{encodedHostelId}/lookup', [\App\Http\Controllers\PublicProfileController::class,'lookup'])->middleware('throttle:3,5')->block(10,10)->name('public.self-profile.lookup');
-Route::post('/self-profile/{encodedHostelId}/verify', [\App\Http\Controllers\PublicProfileController::class,'verify'])->middleware('throttle:5,5')->block(10,10)->name('public.self-profile.verify');
-Route::post('/self-profile/{encodedHostelId}/update', [\App\Http\Controllers\PublicProfileController::class,'update'])->middleware('throttle:5,5')->block(10,10)->name('public.self-profile.update');
+use App\Http\Controllers\PublicProfileController;
 
-Route::post('/self-profile/{encodedHostelId}/send-otp', [\App\Http\Controllers\PublicProfileController::class,'sendOtp'])->middleware('throttle:5,5')->block(10,10)->name('public.self-profile.send');
+Route::prefix('self-profile/{encodedHostelId}')
+    ->name('public.self-profile.')
+    ->group(function () {
+
+        Route::get('/', [
+            PublicProfileController::class,
+            'show'
+        ])->name('show');
+
+        Route::post('/lookup', [
+            PublicProfileController::class,
+            'lookup'
+        ])->middleware('throttle:3,5')
+            ->block(10, 10)
+            ->name('lookup');
+
+        Route::post('/send-otp', [
+            PublicProfileController::class,
+            'sendOtp'
+        ])->middleware('throttle:5,5')
+            ->block(10, 10)
+            ->name('send');
+
+        Route::post('/verify', [
+            PublicProfileController::class,
+            'verify'
+        ])->middleware('throttle:5,5')
+            ->block(10, 10)
+            ->name('verify');
+
+        Route::post('/update', [
+            PublicProfileController::class,
+            'update'
+        ])->middleware('throttle:5,5')
+            ->block(10, 10)
+            ->name('update');
+    });

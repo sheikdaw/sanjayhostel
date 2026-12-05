@@ -8,7 +8,6 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
 
@@ -50,7 +49,7 @@ class PublicProfileController extends Controller
     {
         $hostel = $this->hostel($encodedHostelId);
         $key = $this->key($hostel);
-        $request->validate(['action' => 'required|in:existing,change,add,new', 'email' => 'nullable|email:rfc|max:255', 'admin_code' => 'nullable|string|max:64']);
+        $request->validate(['action' => 'required|in:existing,change,add,new', 'email' => 'nullable|email:rfc|max:255']);
         $s = $request->session()->get($key, []);
         abort_unless(isset($s['id'], $s['lookup_expires']) && $s['lookup_expires'] >= time(), 422, 'Search your mobile again.');
         $r = Resident::whereKey($s['id'])->where('hostel_id', $hostel->id)->where('status', 'ACTIVE')->firstOrFail();
@@ -62,31 +61,28 @@ class PublicProfileController extends Controller
         RateLimiter::hit($limit, 300);
         if ($action === 'add') {
             abort_if($has, 422, 'Email already registered.');
-            $request->validate(['email' => 'required|email:rfc|max:255', 'admin_code' => 'required|string|max:64']);
-            $codeKey = 'profile-enroll:' . $r->id;
-            $valid = Cache::lock($codeKey . ':lock', 10)->block(5, function () use ($codeKey, $request) {
-                $hash = Cache::get($codeKey);
-                if (!$hash || !hash_equals($hash, hash_hmac('sha256', (string)$request->admin_code, config('app.key')))) return false;
-                Cache::forget($codeKey);
-                return true;
-            });
-            abort_unless($valid, 422, 'Invalid or expired office setup code.');
-            $email = $request->email;
+            $request->validate(['email' => 'required|email:rfc|max:255']);
+            $email = trim($request->email);
         } elseif ($action === 'new') {
             abort_unless($has && ($s['change_authorized_until'] ?? 0) >= time(), 403, 'Verify your existing email first.');
             $request->validate(['email' => 'required|email:rfc|max:255']);
-            $email = $request->email;
+            $email = trim($request->email);
         } else {
             abort_unless($has, 422, 'Add an email first.');
-            $email = $s['old_email'];
+            $email = trim($s['old_email']);
         }
         abort_unless(filter_var($email, FILTER_VALIDATE_EMAIL), 422, 'Invalid email. Contact the office.');
         $otp = (string)random_int(100000, 999999);
         unset($s['hash'], $s['verified']);
         $request->session()->put($key, $s);
-        Mail::raw('Your hostel profile OTP is ' . $otp . '. Valid for 5 minutes.', function ($m) use ($email) {
-            $m->to($email)->subject('Hostel profile verification');
-        });
+        try {
+            Mail::raw('Your hostel profile OTP is ' . $otp . '. Valid for 5 minutes.', function ($m) use ($email) {
+                $m->to($email)->subject('Hostel profile verification');
+            });
+        } catch (\Throwable $e) {
+            report($e);
+            return response()->json(['message' => 'Unable to send OTP. Try again.'], 503);
+        }
         $request->session()->put($key, array_merge($s, ['hash' => hash_hmac('sha256', $otp, config('app.key')), 'expires' => time() + 300, 'attempts' => 0, 'email' => $email, 'action' => $action]));
         return response()->json(['message' => 'OTP sent. Check your email.']);
     }

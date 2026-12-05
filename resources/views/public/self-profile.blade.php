@@ -58,37 +58,51 @@
             <p class="mb-0">Update your profile photo</p>
         </header>
         <section class="p-4">
-            <div id="notice" role="alert" class="alert d-none"></div>
-            <form id="lookup"><label class="form-label" for="phone">Registered mobile number</label><input
-                    class="form-control form-control-lg" id="phone" name="phone" type="tel" required
-                    autocomplete="tel" maxlength="20"><button class="btn btn-primary w-100 mt-3">Find resident</button>
+            <div id="notice" role="alert" class="alert d-none">
+            </div>
+            <form id="lookup">
+                <label class="form-label" for="phone">Registered mobile number</label>
+                <input class="form-control form-control-lg" id="phone" name="phone" type="tel" required
+                    autocomplete="tel" maxlength="20">
+                <button class="btn btn-primary w-100 mt-3">Find resident</button>
             </form>
             <form id="emailForm" class="d-none mt-3">
-                <p id="emailStatus"></p><input type="hidden" name="action" id="action">
-                <div id="emailFields" class="d-none"><label for="email">New email address</label><input
-                        type="email" name="email" id="email" class="form-control" disabled></div>
-                <div id="codeFields" class="d-none mt-2"><label for="admin_code">Office verification code</label><input
-                        name="admin_code" id="admin_code" class="form-control" disabled></div><button id="sendOtp"
-                    class="btn btn-primary w-100 mt-3">Send OTP</button><button type="button" id="changeEmail"
-                    class="btn btn-outline-primary w-100 mt-2 d-none">Update Email</button>
+                <p id="emailStatus">
+                </p>
+                <input type="hidden" name="action" id="action">
+                <div id="emailFields" class="d-none">
+                    <label for="email">New email address</label>
+                    <input type="email" name="email" id="email" class="form-control" autocomplete="email"
+                        maxlength="255" placeholder="Enter your email address" disabled>
+                </div>
+                <button id="sendOtp" class="btn btn-primary w-100 mt-3">Send OTP</button>
+                <button type="button" id="changeEmail" class="btn btn-outline-primary w-100 mt-2 d-none">Update
+                    Email</button>
             </form>
-            <form id="verify" class="d-none mt-3"><label for="otp" class="form-label">Email verification
-                    code</label><input id="otp" name="otp" class="form-control" inputmode="numeric"
-                    autocomplete="one-time-code" pattern="[0-9]{6}" required><button
-                    class="btn btn-primary w-100 mt-3">Verify</button></form>
-            <form id="upload" class="d-none text-center" enctype="multipart/form-data"><img id="preview"
-                    class="photo d-none mb-3" alt="Profile preview">
-                <h2 id="name" class="h5"></h2>
-                <p id="room" class="text-secondary"></p>
-                <div class="border rounded-3 p-3 text-start"><label for="photo" class="form-label fw-semibold">Choose
-                        your profile photo</label><input id="photo" name="profile_image" type="file"
-                        class="form-control" accept="image/jpeg,image/png,image/webp" required><small
-                        class="text-secondary">Camera or gallery · JPG, PNG, WEBP · up to 10 MB. Automatically
-                        compressed.</small></div><button class="btn btn-primary w-100 mt-3">Save profile photo</button>
+            <form id="verify" class="d-none mt-3">
+                <label for="otp" class="form-label">Email verification code</label>
+                <input id="otp" name="otp" class="form-control" inputmode="numeric"
+                    autocomplete="one-time-code" pattern="[0-9]{6}" required>
+                <button class="btn btn-primary w-100 mt-3">Verify</button>
             </form>
-            <p class="small text-secondary text-center mt-4 mb-0">New or changed email is saved only after verification.
-                Your existing photo stays until you save a replacement.</p><a href=""
-                class="d-block text-center mt-3">Start again</a>
+            <form id="upload" class="d-none text-center" enctype="multipart/form-data">
+                <img id="preview" class="photo d-none mb-3" alt="Profile preview">
+                <h2 id="name" class="h5">
+                </h2>
+                <p id="room" class="text-secondary">
+                </p>
+                <div class="border rounded-3 p-3 text-start">
+                    <label for="photo" class="form-label fw-semibold">Choose your profile photo</label>
+                    <input id="photo" name="profile_image" type="file" class="form-control"
+                        accept="image/jpeg,image/png,image/webp" required>
+                    <small class="text-secondary">Camera or gallery · JPG, PNG, WEBP · up to 10 MB. Automatically
+                        compressed.</small>
+                </div>
+                <button class="btn btn-primary w-100 mt-3">Save profile photo</button>
+            </form>
+            <p class="small text-secondary text-center mt-4 mb-0">New or changed email is saved only after OTP
+                verification. Your existing photo stays until you save a replacement.</p>
+            <a href="" class="d-block text-center mt-3">Start again</a>
         </section>
     </main>
     <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
@@ -130,10 +144,8 @@
                 fresh = action === 'new';
             $('#emailFields').toggleClass('d-none', !(add || fresh));
             $('#email').prop('disabled', !(add || fresh)).prop('required', add || fresh);
-            $('#codeFields').toggleClass('d-none', !add);
-            $('#admin_code').prop('disabled', !add).prop('required', add);
             $('#changeEmail').toggleClass('d-none', action !== 'existing');
-            $('#sendOtp').text(add ? 'Add Email & Send OTP' : 'Send OTP');
+            $('#sendOtp').text(add ? 'Add Email & Send OTP' : fresh ? 'Update Email & Send OTP' : 'Send OTP');
             $('#emailStatus').text(add ? 'Email not registered' : fresh ? 'Enter your new email' :
                 'Registered email available');
             $('#emailForm').removeClass('d-none');
