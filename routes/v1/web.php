@@ -305,12 +305,7 @@ Route::post('/self-pay/{encodedHostelId}/lookup', [PublicPaymentController::clas
 Route::post('/self-pay/{encodedHostelId}/submit', [PublicPaymentController::class, 'selfPaySubmit'])
     ->middleware('throttle:5,1')->name('public.self-pay.submit');
 
-// Resident security deposit ledger (Phase 5)
-Route::middleware(['auth', \App\Http\Middleware\ActiveStaff::class])->prefix('  ')->name('admin.deposits.')->group(function () {
-    Route::get('/', [\App\Http\Controllers\ResidentDepositController::class, 'index'])->name('index');
-    Route::get('/{resident}', [\App\Http\Controllers\ResidentDepositController::class, 'show'])->name('show');
-    Route::post('/{resident}', [\App\Http\Controllers\ResidentDepositController::class, 'store'])->name('store');
-});
+
 
 Route::get('/self-profile/{encodedHostelId}', [\App\Http\Controllers\PublicProfileController::class,'show'])->name('public.self-profile.show');
 Route::post('/self-profile/{encodedHostelId}/lookup', [\App\Http\Controllers\PublicProfileController::class,'lookup'])->middleware('throttle:3,5')->block(10,10)->name('public.self-profile.lookup');
