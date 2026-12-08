@@ -14,7 +14,6 @@ use App\Http\Controllers\RoomController;
 use App\Http\Controllers\RoomTypeController;
 use App\Http\Controllers\SitemapController;
 use Illuminate\Support\Facades\Route;
-use App\Http\Controllers\BulkPaymentController;
 use App\Http\Controllers\HostelFinancialReportController;
 
 /*
@@ -189,66 +188,27 @@ Route::middleware(['auth', \App\Http\Middleware\ActiveStaff::class])->prefix('ad
 
 
     // ----- Payments -----
-   // ----- Payments -----
-Route::prefix('payments')->name('payments.')->group(function () {
+    Route::prefix('payments')->name('payments.')->group(function () {
+        Route::get('/',                 [PaymentController::class, 'index'])->name('index');
+        Route::post('/filter',          [PaymentController::class, 'filter'])->name('filter');
+        Route::get('/export/csv',       [PaymentController::class, 'exportCsv'])->name('export.csv');
+        Route::get('/export/pdf',       [PaymentController::class, 'exportPdf'])->name('export.pdf');
 
-    // Payment page
-    Route::get('/', [PaymentController::class, 'index'])
-        ->name('index');
+        Route::get('/bulk-template', [PaymentController::class, 'bulkTemplate'])->name('bulk-template');
+        Route::post('/bulk-preview', [PaymentController::class, 'bulkPreview'])->name('bulk-preview');
+        Route::post('/bulk-import', [PaymentController::class, 'bulkImport'])
+            ->middleware(\App\Http\Middleware\PaymentWriteLock::class)->name('bulk-import');
 
-    // Filter
-    Route::post('/filter', [PaymentController::class, 'filter'])
-        ->name('filter');
+        Route::get('/rooms/{hostelId}',   [PaymentController::class, 'roomsByHostel'])->name('rooms');
+        Route::get('/residents/{roomId}', [PaymentController::class, 'residentsByRoom'])->name('residents');
 
-    // Export
-    Route::get('/export/csv', [PaymentController::class, 'exportCsv'])
-        ->name('export.csv');
+        Route::post('/',     [PaymentController::class, 'store'])->middleware(\App\Http\Middleware\PaymentWriteLock::class)->name('store');
+        Route::get('/{id}',  [PaymentController::class, 'show'])->whereNumber('id')->name('show');
+        Route::put('/{id}',  [PaymentController::class, 'update'])->middleware(\App\Http\Middleware\PaymentWriteLock::class)->name('update');
+        Route::delete('/{id}', [PaymentController::class, 'destroy'])->middleware(\App\Http\Middleware\PaymentWriteLock::class)->name('destroy');
 
-    Route::get('/export/pdf', [PaymentController::class, 'exportPdf'])
-        ->name('export.pdf');
 
-    // Bulk Payment Template Download
-    Route::get('/bulk-template', [PaymentController::class, 'bulkTemplate'])
-        ->name('bulk-template');
-
-    // Bulk Payment Preview
-    Route::post('/bulk-preview', [PaymentController::class, 'bulkPreview'])
-        ->name('bulk-preview');
-
-    // Bulk Payment Import
-    Route::post('/bulk-import', [PaymentController::class, 'bulkImport'])
-        ->middleware(\App\Http\Middleware\PaymentWriteLock::class)
-        ->name('bulk-import');
-
-    // Dropdown Helpers
-    Route::get('/rooms/{hostelId}', [PaymentController::class, 'roomsByHostel'])
-        ->name('rooms');
-
-    Route::get('/residents/{roomId}', [PaymentController::class, 'residentsByRoom'])
-        ->name('residents');
-
-    // Store Payment
-    Route::post('/', [PaymentController::class, 'store'])
-        ->middleware(\App\Http\Middleware\PaymentWriteLock::class)
-        ->name('store');
-
-    // Show Payment
-    Route::get('/{id}', [PaymentController::class, 'show'])
-        ->whereNumber('id')
-        ->name('show');
-
-    // Update Payment
-    Route::put('/{id}', [PaymentController::class, 'update'])
-        ->middleware(\App\Http\Middleware\PaymentWriteLock::class)
-        ->whereNumber('id')
-        ->name('update');
-
-    // Delete Payment
-    Route::delete('/{id}', [PaymentController::class, 'destroy'])
-        ->middleware(\App\Http\Middleware\PaymentWriteLock::class)
-        ->whereNumber('id')
-        ->name('destroy');
-});
+    });
 
     // ----- Payment Links -----
     Route::prefix('payment-links')->name('payment-links.')->group(function () {

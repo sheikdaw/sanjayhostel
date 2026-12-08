@@ -1166,8 +1166,9 @@ class PaymentController extends Controller
             $n++;
         }
         $sheet->getStyle('A1:P1')->getFont()->setBold(true);
-        $sheet->getStyle('K1:P1')->getFill()->setFillType('solid')->getStartColor()->setARGB('FFFFE6A0');
+        $sheet->getStyle('K1:P'.max(2,$n-1))->getFill()->setFillType('solid')->getStartColor()->setARGB('FFFFE6A0');
         $sheet->getStyle('N2:O'.max(2,$n-1))->getNumberFormat()->setFormatCode('@');
+        $sheet->getStyle('K2:M'.max(2,$n-1))->getNumberFormat()->setFormatCode('0.00');
         $sheet->freezePane('F2');
         $sheet->setAutoFilter('A1:P'.max(1,$n-1));
         foreach(range('A','P') as $col) $sheet->getColumnDimension($col)->setAutoSize(true);
@@ -1197,7 +1198,7 @@ class PaymentController extends Controller
                 $date=$v('N');
                 if(is_numeric($date)) $date=\PhpOffice\PhpSpreadsheet\Shared\Date::excelToDateTimeObject($date)->format('Y-m-d');
                 $ref=strtoupper(trim((string)$v('O')));
-                $payload=['resident_id'=>$id,'month'=>(int)$request->month,'year'=>(int)$request->year,'rent_amount'=>$v('H'),'cash_paid_amount'=>$cash??0,'upi_paid_amount'=>$upi??0,'discount_amount'=>$v('M')??0,'fine_amount'=>0,'payment_date'=>$date,'transaction_id'=>$ref,'remark'=>$v('P')];
+                $payload=['resident_id'=>$id,'month'=>(int)$request->month,'year'=>(int)$request->year,'rent_amount'=>$v('H'),'cash_paid_amount'=>($cash === '' || $cash === null ? 0 : $cash),'upi_paid_amount'=>($upi === '' || $upi === null ? 0 : $upi),'discount_amount'=>$v('M')??0,'fine_amount'=>0,'payment_date'=>$date,'transaction_id'=>$ref,'remark'=>$v('P')];
                 $check=Validator::make($payload,['resident_id'=>'required|integer','rent_amount'=>'required|numeric|min:0','cash_paid_amount'=>'required|numeric|min:0|decimal:0,2','upi_paid_amount'=>'required|numeric|min:0|decimal:0,2','discount_amount'=>'required|numeric|min:0|decimal:0,2','payment_date'=>'required|date_format:Y-m-d|before_or_equal:today','transaction_id'=>'nullable|regex:/^[A-Z0-9_-]+$/|max:255','remark'=>'nullable|string|max:1000']);
                 if($check->fails()) throw new \RuntimeException($check->errors()->first());
                 $row['amount']=(float)$cash+(float)$upi; $row['payment_date']=$date; $row['transaction_type']=$cash>0&&$upi>0?'Both':($upi>0?'UPI':'Cash');

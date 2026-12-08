@@ -232,6 +232,7 @@
         <p class="pm-page-subtitle">Month-wise tracking with dynamic export</p>
     </div>
     <div class="pm-header-actions">
+        <button type="button" class="pm-btn-export pm-btn-excel" onclick="downloadBulkTemplate()"><i class="bi bi-download"></i> Download Bulk Template</button>
         <button type="button" class="pm-btn-export pm-btn-excel" onclick="openBulkPaymentModal()">
             <i class="bi bi-cloud-upload"></i> Bulk Upload
         </button>
@@ -1188,7 +1189,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
 // =========================================================
 // BULK PAYMENT UPLOAD
-// Requires the BulkPaymentController preview/import routes.
+// Uses PaymentController bulk template, preview and import routes.
 // =========================================================
 
 let bulkPaymentToken = null;
@@ -1202,6 +1203,9 @@ function downloadBulkTemplate() {
     window.location.href = "{{ route('admin.payments.bulk-template') }}?" + new URLSearchParams(appliedFilters).toString();
 }
 function openBulkPaymentModal() {
+    if (paymentsLoading || !appliedFilters || JSON.stringify(getFilters()) !== JSON.stringify(appliedFilters)) {
+        showToast('Please wait until selected filters are loaded.', 'error'); return;
+    }
     const form = document.getElementById('bulkPaymentForm');
     form.reset();
 
@@ -1232,6 +1236,7 @@ document.getElementById('bulkPaymentForm').addEventListener('submit', async func
         return;
     }
 
+    bulkPaymentToken = null;
     button.disabled = true;
     button.innerHTML = '<span class="pm-spinner"></span> Validating...';
     document.getElementById('bulkImportBtn').disabled = true;
