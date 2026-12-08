@@ -544,19 +544,14 @@
                         <div class="col-md-6">
                             <label class="pm-form-label" for="bulkExcelFile">Excel File <span class="required">*</span></label>
                             <input type="file" name="excel_file" id="bulkExcelFile"
-                                   class="pm-form-control" accept=".xlsx,.xls" required>
-                            <small class="text-muted">Supported formats: .xlsx and .xls. Maximum 10 MB.</small>
+                                   class="pm-form-control" accept=".xlsx" required>
+                            <small class="text-muted">Supported format: .xlsx. Maximum 10 MB.</small>
                         </div>
                     </div>
 
                     <div class="alert alert-info mt-3 mb-3">
-                        <strong>Required Excel headings:</strong>
-                        Date, Resident ID, Amount, Fine, Discount, Transaction Type.
-                        <br>
-                        Optional headings: Transaction ID, Remark.
-                        <br>
-                        <strong>Resident ID</strong> must be the numeric primary key from your residents table.
-                        Transaction Type must be <strong>Cash</strong> or <strong>UPI</strong>.
+                        Download the filtered Excel template. Fill Cash, UPI, Discount, Date, UTR and Remark. Leave both amounts blank to skip a resident. Existing payments must be edited separately.
+                        <button type="button" class="pm-btn pm-btn-gold mt-2" onclick="downloadBulkTemplate()">Download Filtered Excel Template</button>
                     </div>
 
                     <div class="d-flex justify-content-end">
@@ -1198,6 +1193,14 @@ document.addEventListener('DOMContentLoaded', function () {
 
 let bulkPaymentToken = null;
 
+function downloadBulkTemplate() {
+    if (paymentsLoading || !appliedFilters || JSON.stringify(getFilters()) !== JSON.stringify(appliedFilters)) {
+        showToast('Please wait until selected filters are loaded.', 'error'); return;
+    }
+    document.getElementById('bulkMonth').value = appliedFilters.month;
+    document.getElementById('bulkYear').value = appliedFilters.year;
+    window.location.href = "{{ route('admin.payments.bulk-template') }}?" + new URLSearchParams(appliedFilters).toString();
+}
 function openBulkPaymentModal() {
     const form = document.getElementById('bulkPaymentForm');
     form.reset();

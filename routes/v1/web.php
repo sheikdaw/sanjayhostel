@@ -189,28 +189,66 @@ Route::middleware(['auth', \App\Http\Middleware\ActiveStaff::class])->prefix('ad
 
 
     // ----- Payments -----
-    Route::prefix('payments')->name('payments.')->group(function () {
-        Route::get('/',                 [PaymentController::class, 'index'])->name('index');
-        Route::post('/filter',          [PaymentController::class, 'filter'])->name('filter');
-        Route::get('/export/csv',       [PaymentController::class, 'exportCsv'])->name('export.csv');
-        Route::get('/export/pdf',       [PaymentController::class, 'exportPdf'])->name('export.pdf');
+   // ----- Payments -----
+Route::prefix('payments')->name('payments.')->group(function () {
 
-        Route::get('/rooms/{hostelId}',   [PaymentController::class, 'roomsByHostel'])->name('rooms');
-        Route::get('/residents/{roomId}', [PaymentController::class, 'residentsByRoom'])->name('residents');
+    // Payment page
+    Route::get('/', [PaymentController::class, 'index'])
+        ->name('index');
 
-        Route::post('/',     [PaymentController::class, 'store'])->middleware(\App\Http\Middleware\PaymentWriteLock::class)->name('store');
-        Route::get('/{id}',  [PaymentController::class, 'show'])->name('show');
-        Route::put('/{id}',  [PaymentController::class, 'update'])->middleware(\App\Http\Middleware\PaymentWriteLock::class)->name('update');
-        Route::delete('/{id}', [PaymentController::class, 'destroy'])->middleware(\App\Http\Middleware\PaymentWriteLock::class)->name('destroy');
+    // Filter
+    Route::post('/filter', [PaymentController::class, 'filter'])
+        ->name('filter');
 
+    // Export
+    Route::get('/export/csv', [PaymentController::class, 'exportCsv'])
+        ->name('export.csv');
 
-        // Bulk Payment Upload
-        Route::post('/bulk-preview', [BulkPaymentController::class, 'preview'])
-            ->name('bulk-preview');
+    Route::get('/export/pdf', [PaymentController::class, 'exportPdf'])
+        ->name('export.pdf');
 
-        Route::post('/bulk-import', [BulkPaymentController::class, 'import'])
-            ->name('bulk-import');
-    });
+    // Bulk Payment Template Download
+    Route::get('/bulk-template', [PaymentController::class, 'bulkTemplate'])
+        ->name('bulk-template');
+
+    // Bulk Payment Preview
+    Route::post('/bulk-preview', [PaymentController::class, 'bulkPreview'])
+        ->name('bulk-preview');
+
+    // Bulk Payment Import
+    Route::post('/bulk-import', [PaymentController::class, 'bulkImport'])
+        ->middleware(\App\Http\Middleware\PaymentWriteLock::class)
+        ->name('bulk-import');
+
+    // Dropdown Helpers
+    Route::get('/rooms/{hostelId}', [PaymentController::class, 'roomsByHostel'])
+        ->name('rooms');
+
+    Route::get('/residents/{roomId}', [PaymentController::class, 'residentsByRoom'])
+        ->name('residents');
+
+    // Store Payment
+    Route::post('/', [PaymentController::class, 'store'])
+        ->middleware(\App\Http\Middleware\PaymentWriteLock::class)
+        ->name('store');
+
+    // Show Payment
+    Route::get('/{id}', [PaymentController::class, 'show'])
+        ->whereNumber('id')
+        ->name('show');
+
+    // Update Payment
+    Route::put('/{id}', [PaymentController::class, 'update'])
+        ->middleware(\App\Http\Middleware\PaymentWriteLock::class)
+        ->whereNumber('id')
+        ->name('update');
+
+    // Delete Payment
+    Route::delete('/{id}', [PaymentController::class, 'destroy'])
+        ->middleware(\App\Http\Middleware\PaymentWriteLock::class)
+        ->whereNumber('id')
+        ->name('destroy');
+});
 
     // ----- Payment Links -----
     Route::prefix('payment-links')->name('payment-links.')->group(function () {

@@ -173,7 +173,7 @@ class PaymentController extends Controller
                     return $joinDate->lte($monthEnd)
                         && (!$vacateDate || $vacateDate->gte($monthStart));
                 })
-                ->sortByDesc(fn($stay) => $stay->join_date->format('Y-m-d') . sprintf('%020d', $stay->id))
+                ->sortByDesc(fn ($stay) => $stay->join_date->format('Y-m-d') . sprintf('%020d', $stay->id))
                 ->first();
         };
 
@@ -852,8 +852,7 @@ class PaymentController extends Controller
 
             // Date discount based on payment_date
             $dateDiscount = $this->getDateBasedDiscount(
-                Carbon::parse($request->payment_date),
-                $monthStart
+                Carbon::parse($request->payment_date), $monthStart
             );
 
             /* ✅ DISCOUNT LOGIC:
@@ -871,15 +870,15 @@ class PaymentController extends Controller
             $discountPaise = (int) round($totalDiscount * 100);
             $paidPaise = (int) round($cash * 100) + (int) round($upi * 100);
             $reference = trim((string) $request->transaction_id);
-            $refs = array_values(array_filter(array_map(fn($ref) => strtoupper(trim($ref)), explode(',', $reference)), fn($ref) => $ref !== ''));
+            $refs = array_values(array_filter(array_map(fn ($ref) => strtoupper(trim($ref)), explode(',', $reference)), fn ($ref) => $ref !== ''));
             if (count($refs) !== count(array_unique($refs))) {
                 DB::rollBack();
-                return response()->json(['success' => false, 'message' => 'Duplicate transaction reference in request.'], 422);
+                return response()->json(['success'=>false,'message'=>'Duplicate transaction reference in request.'], 422);
             }
             foreach ($refs as $ref) {
                 if (!preg_match('/^[A-Z0-9_-]+$/D', $ref) || Payment::whereRaw("FIND_IN_SET(?, REPLACE(UPPER(COALESCE(transaction_id, '')), ' ', '')) > 0", [$ref])->exists()) {
                     DB::rollBack();
-                    return response()->json(['success' => false, 'message' => 'Invalid or already used transaction reference.'], 422);
+                    return response()->json(['success'=>false,'message'=>'Invalid or already used transaction reference.'], 422);
                 }
             }
             $reference = implode(',', $refs);
@@ -1029,15 +1028,15 @@ class PaymentController extends Controller
             $discountPaise = (int) round($totalDiscount * 100);
             $paidPaise = (int) round($cash * 100) + (int) round($upi * 100);
             $reference = trim((string) $request->transaction_id);
-            $refs = array_values(array_filter(array_map(fn($ref) => strtoupper(trim($ref)), explode(',', $reference)), fn($ref) => $ref !== ''));
+            $refs = array_values(array_filter(array_map(fn ($ref) => strtoupper(trim($ref)), explode(',', $reference)), fn ($ref) => $ref !== ''));
             if (count($refs) !== count(array_unique($refs))) {
                 DB::rollBack();
-                return response()->json(['success' => false, 'message' => 'Duplicate transaction reference in request.'], 422);
+                return response()->json(['success'=>false,'message'=>'Duplicate transaction reference in request.'], 422);
             }
             foreach ($refs as $ref) {
                 if (!preg_match('/^[A-Z0-9_-]+$/D', $ref) || Payment::whereRaw("FIND_IN_SET(?, REPLACE(UPPER(COALESCE(transaction_id, '')), ' ', '')) > 0", [$ref])->where('id', '!=', $payment->id)->exists()) {
                     DB::rollBack();
-                    return response()->json(['success' => false, 'message' => 'Invalid or already used transaction reference.'], 422);
+                    return response()->json(['success'=>false,'message'=>'Invalid or already used transaction reference.'], 422);
                 }
             }
             $reference = implode(',', $refs);
@@ -1150,4 +1149,94 @@ class PaymentController extends Controller
     {
         $this->syncAccessAfterPayment($resident);
     }
+    public function bulkTemplate(Request $request)
+    {
+        $request->validate(['month'=>'required|integer|min:1|max:12','year'=>'required|integer|min:2020|max:2100']);
+        $result = $this->buildRows($request);
+        $book = new \PhpOffice\PhpSpreadsheet\Spreadsheet();
+        $sheet = $book->getActiveSheet();
+        $sheet->fromArray(['Resident ID','Resident Code','Name','Hostel','Room','Month','Year','Rent','Existing Paid','Existing Balance','Cash','UPI','Discount','Date','UTR','Remark'], null, 'A1');
+        $n = 2;
+        foreach ($result['rows'] as $r) {
+            $sheet->fromArray([$r['resident_id'],$r['resident_code'],$r['resident_name'],$r['hostel_name'],$r['room_no'],$result['month'],$result['year'],$r['rent_amount'],$r['current_paid'],$r['current_balance']], null, 'A'.$n);
+            foreach (['B'=>$r['resident_code'],'C'=>$r['resident_name'],'D'=>$r['hostel_name'],'E'=>$r['room_no']] as $col=>$value) {
+                $sheet->setCellValueExplicit($col.$n,(string)$value,\PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+            }
+            $sheet->setCellValueExplicit('N'.$n,now()->toDateString(),\PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+            $n++;
+        }
+        $sheet->getStyle('A1:P1')->getFont()->setBold(true);
+        $sheet->getStyle('K1:P1')->getFill()->setFillType('solid')->getStartColor()->setARGB('FFFFE6A0');
+        $sheet->getStyle('N2:O'.max(2,$n-1))->getNumberFormat()->setFormatCode('@');
+        $sheet->freezePane('F2');
+        $sheet->setAutoFilter('A1:P'.max(1,$n-1));
+        foreach(range('A','P') as $col) $sheet->getColumnDimension($col)->setAutoSize(true);
+        return response()->streamDownload(function() use ($book) { (new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($book))->save('php://output'); }, 'bulk-payments-'.$result['year'].'-'.$result['month'].'.xlsx');
+    }
+
+    public function bulkPreview(Request $request)
+    {
+        $request->validate(['month'=>'required|integer|min:1|max:12','year'=>'required|integer|min:2020|max:2100','excel_file'=>'required|file|mimes:xlsx|max:10240']);
+        $sheet = \PhpOffice\PhpSpreadsheet\IOFactory::load($request->file('excel_file')->getRealPath())->getActiveSheet();
+        abort_if($sheet->getHighestDataRow()>5001,422,'Maximum 5000 rows.');
+        abort_unless($sheet->getCell('A1')->getValue()==='Resident ID' && $sheet->getCell('K1')->getValue()==='Cash' && $sheet->getCell('O1')->getValue()==='UTR',422,'Use the new template.');
+        $rows=[]; $valid=[]; $seen=[]; $refs=[];
+        $summary=['total'=>0,'valid'=>0,'skipped'=>0,'failed'=>0];
+        for($n=2;$n<=$sheet->getHighestDataRow();$n++) {
+            $v=fn($c)=>$sheet->getCell($c.$n)->getValue();
+            $id=$v('A'); $cash=$v('K'); $upi=$v('L');
+            if ($id===null) continue;
+            $row=['row'=>$n,'resident_id'=>$id,'resident_name'=>'','payment_date'=>'','amount'=>0,'transaction_type'=>'','status'=>'FAILED','message'=>''];
+            try {
+                if (($cash===null || $cash==='') && ($upi===null || $upi==='')) { $row['status']='SKIPPED'; throw new \RuntimeException('No amount entered'); }
+                $resident=Resident::findOrFail($id);
+                if (!auth()->user()->hasAccessToHostel($resident->hostel_id)) throw new \RuntimeException('No hostel access');
+                $row['resident_name']=$resident->name;
+                if ((string)$v('B')!==(string)$resident->resident_code || (int)$v('F')!==(int)$request->month || (int)$v('G')!==(int)$request->year) throw new \RuntimeException('Resident code or month mismatch');
+                if(isset($seen[$id])) throw new \RuntimeException('Duplicate resident in file');
+                $date=$v('N');
+                if(is_numeric($date)) $date=\PhpOffice\PhpSpreadsheet\Shared\Date::excelToDateTimeObject($date)->format('Y-m-d');
+                $ref=strtoupper(trim((string)$v('O')));
+                $payload=['resident_id'=>$id,'month'=>(int)$request->month,'year'=>(int)$request->year,'rent_amount'=>$v('H'),'cash_paid_amount'=>$cash??0,'upi_paid_amount'=>$upi??0,'discount_amount'=>$v('M')??0,'fine_amount'=>0,'payment_date'=>$date,'transaction_id'=>$ref,'remark'=>$v('P')];
+                $check=Validator::make($payload,['resident_id'=>'required|integer','rent_amount'=>'required|numeric|min:0','cash_paid_amount'=>'required|numeric|min:0|decimal:0,2','upi_paid_amount'=>'required|numeric|min:0|decimal:0,2','discount_amount'=>'required|numeric|min:0|decimal:0,2','payment_date'=>'required|date_format:Y-m-d|before_or_equal:today','transaction_id'=>'nullable|regex:/^[A-Z0-9_-]+$/|max:255','remark'=>'nullable|string|max:1000']);
+                if($check->fails()) throw new \RuntimeException($check->errors()->first());
+                $row['amount']=(float)$cash+(float)$upi; $row['payment_date']=$date; $row['transaction_type']=$cash>0&&$upi>0?'Both':($upi>0?'UPI':'Cash');
+                if($row['amount']<=0) throw new \RuntimeException('Enter positive amount');
+                if($upi>0 && ($ref==='' || isset($refs[$ref]) || Payment::whereRaw("FIND_IN_SET(?, REPLACE(UPPER(COALESCE(transaction_id, '')), ' ', '')) > 0",[$ref])->exists())) throw new \RuntimeException('Missing or duplicate UTR');
+                if(Payment::where('resident_id',$id)->where('month',$request->month)->where('year',$request->year)->exists()) { $row['status']='SKIPPED'; throw new \RuntimeException('Existing payment: use Edit Payment'); }
+                $start=Carbon::create($request->year,$request->month,1)->startOfMonth();
+                if(!ResidentStay::where('resident_id',$id)->whereDate('join_date','<=',$start->copy()->endOfMonth())->where(fn($q)=>$q->whereNull('vacate_date')->orWhereDate('vacate_date','>=',$start))->exists()) throw new \RuntimeException('No stay in selected month');
+                $rent=ResidentStay::rentForMonth($id,$start);
+                $discount=(float)$payload['discount_amount'] ?: $this->getDateBasedDiscount(Carbon::parse($date),$start);
+                if(round(($row['amount']+$discount)*100)>round($rent*100)) throw new \RuntimeException('Amount exceeds payable rent');
+                $seen[$id]=true; if($ref!=='') $refs[$ref]=true;
+                $row['status']='VALID'; $row['message']='Ready to import'; $valid[]=['row'=>$row,'payload'=>$payload];
+            } catch (\Throwable $e) { $row['message']=$e instanceof \RuntimeException ? $e->getMessage() : 'Invalid row'; }
+            $rows[]=$row; $summary['total']++; $summary[strtolower($row['status'])]++;
+        }
+        $token=Str::random(48);
+        $request->session()->put('bulk_payment_preview',['token'=>$token,'user'=>auth()->id(),'expires'=>now()->addMinutes(20)->timestamp,'rows'=>$valid]);
+        return response()->json(['success'=>true,'token'=>$token,'summary'=>$summary,'rows'=>$rows]);
+    }
+
+    public function bulkImport(Request $request)
+    {
+        $request->validate(['token'=>'required|string']);
+        $preview=$request->session()->get('bulk_payment_preview');
+        abort_unless($preview && hash_equals($preview['token'],$request->token) && $preview['user']===auth()->id() && $preview['expires']>=now()->timestamp,422,'Preview expired. Upload again.');
+        $request->session()->forget('bulk_payment_preview');
+        $summary=['imported'=>0,'skipped'=>0,'failed'=>0]; $details=[];
+        foreach($preview['rows'] as $item) {
+            $row=$item['row'];
+            try {
+                $response=$this->store(Request::create('/','POST',$item['payload']));
+                $data=$response->getData(true);
+                $row['status']=($data['success']??false)?'IMPORTED':($response->getStatusCode()===409?'SKIPPED':'FAILED');
+                $row['message']=$data['message']??'Validation failed';
+            } catch(\Throwable $e) { report($e); $row['status']='FAILED'; $row['message']='Import failed'; }
+            $summary[strtolower($row['status'])]++; $details[]=$row;
+        }
+        return response()->json(['success'=>true,'summary'=>$summary,'details'=>$details]);
+    }
+
 }
