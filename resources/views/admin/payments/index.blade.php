@@ -552,9 +552,9 @@
 
                     <div class="alert alert-info mt-3 mb-3">
                         Download the filtered Excel template. Fill Cash, UPI, Discount, Date, UTR and Remark. Leave both amounts blank to skip a resident. Existing payments must be edited separately.
-                        <button type="button" class="pm-btn pm-btn-gold mt-2" onclick="downloadBulkTemplate()">Download Filtered Excel Template</button>
-                    </div>
 
+                    </div>
+ <button type="button" class="pm-btn pm-btn-gold mt-2" onclick="downloadBulkTemplate()">Download Filtered Excel Template</button>
                     <div class="d-flex justify-content-end">
                         <button type="submit" class="pm-btn pm-btn-gold" id="bulkPreviewBtn">
                             <i class="bi bi-eye"></i> Preview &amp; Validate
