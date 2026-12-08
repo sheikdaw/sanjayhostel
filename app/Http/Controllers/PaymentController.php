@@ -42,12 +42,12 @@ class PaymentController extends Controller
      |  DATE DISCOUNT (based on a given date)
      ========================================================= */
 
-    private function getDateBasedDiscount(?Carbon $asOf = null): float
+    private function getDateBasedDiscount(?Carbon $asOf = null, ?Carbon $rentMonth = null): float
     {
         $date = ($asOf ?? Carbon::now())->copy();
 
         // Current month and year check
-        if (!$date->isSameMonth(Carbon::now())) {
+        if (!$date->isSameMonth($rentMonth ?? Carbon::now())) {
             return 0.0;
         }
 
@@ -71,8 +71,7 @@ class PaymentController extends Controller
      */
     private function getHistoricalMonthDiscount(int $month, int $year): float
     {
-        $asOf = Carbon::create($year, $month, 1);
-        return $this->getDateBasedDiscount($asOf);
+        return 0.0; // No automatic discount on unpaid historical rent.
     }
 
     /* =========================================================
@@ -174,7 +173,7 @@ class PaymentController extends Controller
                     return $joinDate->lte($monthEnd)
                         && (!$vacateDate || $vacateDate->gte($monthStart));
                 })
-                ->sortByDesc(fn ($stay) => $stay->join_date->format('Y-m-d') . sprintf('%020d', $stay->id))
+                ->sortByDesc(fn($stay) => $stay->join_date->format('Y-m-d') . sprintf('%020d', $stay->id))
                 ->first();
         };
 
@@ -196,7 +195,9 @@ class PaymentController extends Controller
             'total_date_discount' => 0,
         ];
 
-        $todayDiscount = $this->getDateBasedDiscount();
+        $todayDiscount = $selectedMonthStart->isSameMonth(now())
+            ? $this->getDateBasedDiscount(now(), $selectedMonthStart)
+            : 0.0;
 
         foreach ($residents as $resident) {
 
@@ -382,7 +383,7 @@ class PaymentController extends Controller
             if ($hasCurrentPayments) {
 
                 $savedDateDisc = $paymentDate
-                    ? $this->getDateBasedDiscount(Carbon::parse($paymentDate))
+                    ? $this->getDateBasedDiscount(Carbon::parse($paymentDate), $selectedMonthStart)
                     : 0;
 
                 if ($savedDateDisc > 0 && $storedDiscount >= $savedDateDisc) {
@@ -643,7 +644,7 @@ class PaymentController extends Controller
         $stats       = $result['stats'];
         $filterLabel = $this->buildFilterLabel($result);
 
-        $filename = 'payments-' . date('Y-m-d-His') . '.csv';
+        $filename = sprintf('payments-%04d-%02d-%s.csv', $result['year'], $result['month'], $result['hostel_id'] ? 'hostel-' . (int) $result['hostel_id'] : 'all-hostels');
 
         $headers = [
             'Content-Type'        => 'text/csv; charset=UTF-8',
@@ -851,7 +852,8 @@ class PaymentController extends Controller
 
             // Date discount based on payment_date
             $dateDiscount = $this->getDateBasedDiscount(
-                $request->payment_date ? Carbon::parse($request->payment_date) : null
+                Carbon::parse($request->payment_date),
+                $monthStart
             );
 
             /* ✅ DISCOUNT LOGIC:
@@ -869,15 +871,15 @@ class PaymentController extends Controller
             $discountPaise = (int) round($totalDiscount * 100);
             $paidPaise = (int) round($cash * 100) + (int) round($upi * 100);
             $reference = trim((string) $request->transaction_id);
-            $refs = array_values(array_filter(array_map(fn ($ref) => strtoupper(trim($ref)), explode(',', $reference)), fn ($ref) => $ref !== ''));
+            $refs = array_values(array_filter(array_map(fn($ref) => strtoupper(trim($ref)), explode(',', $reference)), fn($ref) => $ref !== ''));
             if (count($refs) !== count(array_unique($refs))) {
                 DB::rollBack();
-                return response()->json(['success'=>false,'message'=>'Duplicate transaction reference in request.'], 422);
+                return response()->json(['success' => false, 'message' => 'Duplicate transaction reference in request.'], 422);
             }
             foreach ($refs as $ref) {
                 if (!preg_match('/^[A-Z0-9_-]+$/D', $ref) || Payment::whereRaw("FIND_IN_SET(?, REPLACE(UPPER(COALESCE(transaction_id, '')), ' ', '')) > 0", [$ref])->exists()) {
                     DB::rollBack();
-                    return response()->json(['success'=>false,'message'=>'Invalid or already used transaction reference.'], 422);
+                    return response()->json(['success' => false, 'message' => 'Invalid or already used transaction reference.'], 422);
                 }
             }
             $reference = implode(',', $refs);
@@ -1008,7 +1010,8 @@ class PaymentController extends Controller
 
             // Date discount based on submitted payment_date
             $originalDateDisc = $this->getDateBasedDiscount(
-                $request->payment_date ? Carbon::parse($request->payment_date) : null
+                Carbon::parse($request->payment_date),
+                Carbon::create((int) $payment->year, (int) $payment->month, 1)
             );
 
             /* ✅ DISCOUNT LOGIC (same as store):
@@ -1026,15 +1029,15 @@ class PaymentController extends Controller
             $discountPaise = (int) round($totalDiscount * 100);
             $paidPaise = (int) round($cash * 100) + (int) round($upi * 100);
             $reference = trim((string) $request->transaction_id);
-            $refs = array_values(array_filter(array_map(fn ($ref) => strtoupper(trim($ref)), explode(',', $reference)), fn ($ref) => $ref !== ''));
+            $refs = array_values(array_filter(array_map(fn($ref) => strtoupper(trim($ref)), explode(',', $reference)), fn($ref) => $ref !== ''));
             if (count($refs) !== count(array_unique($refs))) {
                 DB::rollBack();
-                return response()->json(['success'=>false,'message'=>'Duplicate transaction reference in request.'], 422);
+                return response()->json(['success' => false, 'message' => 'Duplicate transaction reference in request.'], 422);
             }
             foreach ($refs as $ref) {
                 if (!preg_match('/^[A-Z0-9_-]+$/D', $ref) || Payment::whereRaw("FIND_IN_SET(?, REPLACE(UPPER(COALESCE(transaction_id, '')), ' ', '')) > 0", [$ref])->where('id', '!=', $payment->id)->exists()) {
                     DB::rollBack();
-                    return response()->json(['success'=>false,'message'=>'Invalid or already used transaction reference.'], 422);
+                    return response()->json(['success' => false, 'message' => 'Invalid or already used transaction reference.'], 422);
                 }
             }
             $reference = implode(',', $refs);

@@ -663,6 +663,9 @@
 const CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]').getAttribute('content');
 const BASE_URL   = "{{ url('admin/payments') }}";
 let searchTimeout = null;
+let appliedFilters = null;
+let paymentRequestId = 0;
+let paymentsLoading = false;
 
 function showToast(message, type = 'success') {
     if (typeof showFlashMessage === 'function') showFlashMessage(message, type);
@@ -685,7 +688,11 @@ function getFilters() {
 }
 
 function exportData(type) {
-    const params = new URLSearchParams(getFilters());
+    if (paymentsLoading || !appliedFilters || JSON.stringify(getFilters()) !== JSON.stringify(appliedFilters)) {
+        showToast('Please wait until the selected filters are loaded.', 'error');
+        return;
+    }
+    const params = new URLSearchParams(appliedFilters);
     const url = type === 'csv'
         ? `${BASE_URL}/export/csv?${params.toString()}`
         : `${BASE_URL}/export/pdf?${params.toString()}`;
@@ -696,6 +703,10 @@ function exportData(type) {
 // LOAD PAYMENTS
 // ─────────────────────────────────────────
 async function loadPayments() {
+    const requestId = ++paymentRequestId;
+    const filters = getFilters();
+    paymentsLoading = true;
+    appliedFilters = null;
     const container = document.getElementById('pmTableContent');
     container.innerHTML = `<div class="pm-loading"><div class="pm-spinner"></div>Loading...</div>`;
 
@@ -707,12 +718,13 @@ async function loadPayments() {
                 'X-CSRF-TOKEN': CSRF_TOKEN,
                 'Accept': 'application/json'
             },
-            body: JSON.stringify(getFilters())
+            body: JSON.stringify(filters)
         });
 
         const data = await response.json();
+        if (requestId !== paymentRequestId) return;
 
-        if (!data.success) {
+        if (!response.ok || !data.success) {
             showToast('Failed to load payments', 'error');
             return;
         }
@@ -735,8 +747,10 @@ async function loadPayments() {
         document.getElementById('pmCountLabel').textContent = data.rows.length + ' records';
 
         renderTable(data.rows);
+        appliedFilters = filters;
 
     } catch (err) {
+        if (requestId !== paymentRequestId) return;
         console.error(err);
         container.innerHTML = `
             <div class="pm-empty">
@@ -744,6 +758,8 @@ async function loadPayments() {
                 <h5>Failed to Load</h5>
                 <p>Please try again.</p>
             </div>`;
+    } finally {
+        if (requestId === paymentRequestId) paymentsLoading = false;
     }
 }
 
