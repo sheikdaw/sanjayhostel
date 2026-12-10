@@ -154,7 +154,7 @@ class ResidentController extends Controller
         $deposit    = number_format((float) $resident->deposit_amount, 0);
 
         $resId       = (int) $resident->id;
-        $hostelId    = (int) $resident->hostel_id;   // ✅ FIXED
+        $hostelId    = (int) $resident->hostel_id;
         $safeName    = e(addslashes($resident->name));
         $dataRoom    = e(strtolower($roomNo));
         $dataBed     = e(strtolower($bedNo));
@@ -635,6 +635,9 @@ HTML;
                     DB::rollBack();
                     return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
                 }
+
+                // ✅ Recalculate ONLY the current month's payment (if exists)
+                $this->recalculateCurrentMonthPayment($resident, $newRent);
             }
             // Never rewrite historical fields during a profile edit.
             foreach (['status', 'joining_date', 'vacate_date', 'rent_amount', 'hostel_id'] as $field) {
@@ -717,6 +720,44 @@ HTML;
         : null,
 ], 500);
         }
+    }
+
+    /* =========================================================
+     |  ✅ NEW: Recalculate CURRENT month payment only
+     |  When resident rent changes, only the current month's
+     |  payment is updated. Historical months are never touched.
+     ========================================================= */
+
+    private function recalculateCurrentMonthPayment(Resident $resident, float $newRent): void
+    {
+        $payment = $resident->payments()
+            ->where('month', now()->month)
+            ->where('year', now()->year)
+            ->lockForUpdate()
+            ->first();
+
+        if (!$payment) {
+            return; // No current-month payment yet — nothing to recalculate
+        }
+
+        $gross = (int) round($newRent * 100)
+               + (int) round((float) $payment->fine_amount * 100);
+        $discountPaise = (int) round((float) $payment->discount_amount * 100);
+        $paidPaise = (int) round((float) $payment->cash_paid_amount * 100)
+                   + (int) round((float) $payment->upi_paid_amount * 100);
+
+        $balancePaise = max(0, $gross - $discountPaise - $paidPaise);
+        $balance = $balancePaise / 100;
+
+        $status = $balancePaise === 0
+            ? 'PAID'
+            : ($paidPaise > 0 ? 'PARTIAL' : 'PENDING');
+
+        $payment->update([
+            'rent_amount'    => $newRent,
+            'balance_amount' => $balance,
+            'status'         => $status,
+        ]);
     }
 
     /* =========================================================
@@ -1146,19 +1187,21 @@ HTML;
 
         return response()->json([
             'success' => true,
+            'rows'    => $rows,
             'summary' => [
-                'total_rooms'      => $totalRooms,
-                'total_beds'       => $totalBeds,
-                'occupied_beds'    => $occupiedBeds,
-                'vacant_beds'      => $vacantBeds,
-                'fully_occupied'   => $fullyOccupied,
-                'partial_occupied' => $partialOccupied,
-                'fully_vacant'     => $fullyVacant,
-                'occupancy_rate'   => $occupancyRate,
+                'total_rooms'       => $totalRooms,
+                'total_beds'        => $totalBeds,
+                'occupied_beds'     => $occupiedBeds,
+                'vacant_beds'       => $vacantBeds,
+                'fully_occupied'    => $fullyOccupied,
+                'partial_occupied'  => $partialOccupied,
+                'fully_vacant'      => $fullyVacant,
+                'occupancy_rate'    => $occupancyRate,
             ],
-            'rows' => $rows,
         ]);
     }
+
+
 
     /* =========================================================
      |  EXPORTS
