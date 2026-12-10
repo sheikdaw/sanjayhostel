@@ -188,27 +188,28 @@ Route::middleware(['auth', \App\Http\Middleware\ActiveStaff::class])->prefix('ad
 
 
     // ----- Payments -----
-    Route::prefix('payments')->name('payments.')->group(function () {
-        Route::get('/',                 [PaymentController::class, 'index'])->name('index');
-        Route::post('/filter',          [PaymentController::class, 'filter'])->name('filter');
-        Route::get('/export/csv',       [PaymentController::class, 'exportCsv'])->name('export.csv');
-        Route::get('/export/pdf',       [PaymentController::class, 'exportPdf'])->name('export.pdf');
+  Route::prefix('payments')->name('payments.')->group(function () {
+    Route::get('/',                 [PaymentController::class, 'index'])->name('index');
+    Route::post('/filter',          [PaymentController::class, 'filter'])->name('filter');
+    Route::get('/export/csv',       [PaymentController::class, 'exportCsv'])->name('export.csv');
+    Route::get('/export/pdf',       [PaymentController::class, 'exportPdf'])->name('export.pdf');
 
-        Route::get('/bulk-template', [PaymentController::class, 'bulkTemplate'])->name('bulk-template');
-        Route::post('/bulk-preview', [PaymentController::class, 'bulkPreview'])->name('bulk-preview');
-        Route::post('/bulk-import', [PaymentController::class, 'bulkImport'])
-            ->middleware(\App\Http\Middleware\PaymentWriteLock::class)->name('bulk-import');
+    Route::get('/bulk-template', [PaymentController::class, 'bulkTemplate'])->name('bulk-template');
+    Route::post('/bulk-preview', [PaymentController::class, 'bulkPreview'])->name('bulk-preview');
+    Route::post('/bulk-import', [PaymentController::class, 'bulkImport'])
+        ->middleware(\App\Http\Middleware\PaymentWriteLock::class)->name('bulk-import');
 
-        Route::get('/rooms/{hostelId}',   [PaymentController::class, 'roomsByHostel'])->name('rooms');
-        Route::get('/residents/{roomId}', [PaymentController::class, 'residentsByRoom'])->name('residents');
+    Route::get('/rooms/{hostelId}',   [PaymentController::class, 'roomsByHostel'])->name('rooms');
+    Route::get('/residents/{roomId}', [PaymentController::class, 'residentsByRoom'])->name('residents');
 
-        Route::post('/',     [PaymentController::class, 'store'])->middleware(\App\Http\Middleware\PaymentWriteLock::class)->name('store');
-        Route::get('/{id}',  [PaymentController::class, 'show'])->whereNumber('id')->name('show');
-        Route::put('/{id}',  [PaymentController::class, 'update'])->middleware(\App\Http\Middleware\PaymentWriteLock::class)->name('update');
-        Route::delete('/{id}', [PaymentController::class, 'destroy'])->middleware(\App\Http\Middleware\PaymentWriteLock::class)->name('destroy');
+    // ✅ Preview-rent — static path, so keep it before /{id}
+    Route::post('/preview-rent', [PaymentController::class, 'previewRent'])->name('preview-rent');
 
-
-    });
+    Route::post('/',     [PaymentController::class, 'store'])->middleware(\App\Http\Middleware\PaymentWriteLock::class)->name('store');
+    Route::get('/{id}',  [PaymentController::class, 'show'])->whereNumber('id')->name('show');
+    Route::put('/{id}',  [PaymentController::class, 'update'])->middleware(\App\Http\Middleware\PaymentWriteLock::class)->name('update');
+    Route::delete('/{id}', [PaymentController::class, 'destroy'])->middleware(\App\Http\Middleware\PaymentWriteLock::class)->name('destroy');
+});
 
     // ----- Payment Links -----
     Route::prefix('payment-links')->name('payment-links.')->group(function () {

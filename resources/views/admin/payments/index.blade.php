@@ -209,6 +209,33 @@
         background: linear-gradient(90deg, transparent, #e5e7eb, transparent);
     }
 
+    /* ✅ NEW: Live preview box */
+    .pm-preview-box {
+        background: linear-gradient(135deg, rgba(16,185,129,0.06), rgba(5,150,105,0.02));
+        border: 1px solid rgba(16,185,129,0.25);
+        border-radius: 12px;
+        padding: 0.85rem 1.1rem;
+        margin-bottom: 1rem;
+    }
+    .pm-preview-row {
+        display: flex; justify-content: space-between;
+        padding: 0.3rem 0; font-size: 0.8rem;
+    }
+    .pm-preview-row .label { color: #6b7280; }
+    .pm-preview-row .value {
+        font-family: 'DM Mono', monospace; font-weight: 700; color: #374151;
+    }
+    .pm-preview-row.total {
+        border-top: 1px dashed #d1d5db; margin-top: 0.4rem; padding-top: 0.5rem;
+    }
+    .pm-preview-status {
+        display: inline-block; padding: 2px 10px; border-radius: 20px;
+        font-size: 0.65rem; font-weight: 700;
+    }
+    .pm-preview-status.PAID    { background: #dcfce7; color: #166534; }
+    .pm-preview-status.PARTIAL { background: #fef3c7; color: #92400e; }
+    .pm-preview-status.PENDING { background: #fee2e2; color: #991b1b; }
+
     @media (max-width: 768px) {
         .pm-toolbar { flex-direction: column; align-items: stretch; }
         .pm-search-box { max-width: none; }
@@ -365,7 +392,7 @@
 
                 <div class="modal-body">
 
-                    {{-- ✅ Manual Selector (hidden in row-pay mode) --}}
+                    {{-- Manual Selector (hidden in row-pay mode) --}}
                     <div id="manualResidentSelector" style="display:none;">
                         <div class="pm-form-row">
                             <div class="pm-form-group">
@@ -420,6 +447,36 @@
                         <div class="pm-pay-summary-row total">
                             <span class="label" style="color:#dc2626;">Total Due</span>
                             <span class="value" id="payTotalDue" style="color:#dc2626;">₹0</span>
+                        </div>
+                    </div>
+
+                    {{-- ✅ NEW: Live preview box --}}
+                    <div class="pm-preview-box" id="previewBox">
+                        <div class="pm-preview-row">
+                            <span class="label">Rent</span>
+                            <span class="value" id="previewRent">₹0</span>
+                        </div>
+                        <div class="pm-preview-row">
+                            <span class="label">Discount</span>
+                            <span class="value" id="previewDiscount">₹0</span>
+                        </div>
+                        <div class="pm-preview-row">
+                            <span class="label">Total Due</span>
+                            <span class="value" id="previewDue">₹0</span>
+                        </div>
+                        <div class="pm-preview-row">
+                            <span class="label">Paid</span>
+                            <span class="value" id="previewPaid">₹0</span>
+                        </div>
+                        <div class="pm-preview-row total">
+                            <span class="label">Balance</span>
+                            <span class="value" id="previewBalance" style="color:#dc2626;">₹0</span>
+                        </div>
+                        <div class="pm-preview-row" style="margin-top:0.4rem;">
+                            <span class="label">Status</span>
+                            <span class="value">
+                                <span class="pm-preview-status" id="previewStatus">—</span>
+                            </span>
                         </div>
                     </div>
 
@@ -552,9 +609,8 @@
 
                     <div class="alert alert-info mt-3 mb-3">
                         Download the filtered Excel template. Fill Cash, UPI, Discount, Date, UTR and Remark. Leave both amounts blank to skip a resident. Existing payments must be edited separately.
-
                     </div>
- <button type="button" class="pm-btn pm-btn-gold mt-2" onclick="downloadBulkTemplate()">Download Filtered Excel Template</button>
+                    <button type="button" class="pm-btn pm-btn-gold mt-2" onclick="downloadBulkTemplate()">Download Filtered Excel Template</button>
                     <div class="d-flex justify-content-end">
                         <button type="submit" class="pm-btn pm-btn-gold" id="bulkPreviewBtn">
                             <i class="bi bi-eye"></i> Preview &amp; Validate
@@ -656,8 +712,10 @@
 
 @push('scripts')
 <script>
-const CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]').getAttribute('content');
-const BASE_URL   = "{{ url('admin/payments') }}";
+const CSRF_TOKEN  = document.querySelector('meta[name="csrf-token"]').getAttribute('content');
+const BASE_URL    = "{{ url('admin/payments') }}";
+const PREVIEW_URL = "{{ route('admin.payments.preview-rent') }}";
+
 let searchTimeout = null;
 let appliedFilters = null;
 let paymentRequestId = 0;
@@ -666,6 +724,76 @@ let paymentsLoading = false;
 function showToast(message, type = 'success') {
     if (typeof showFlashMessage === 'function') showFlashMessage(message, type);
     else alert(message);
+}
+
+// ─────────────────────────────────────────
+// ✅ DYNAMIC RATE PREVIEW
+// ─────────────────────────────────────────
+let previewTimer = null;
+
+function schedulePreview() {
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(runPreview, 300);
+}
+
+async function runPreview() {
+    const residentId = document.getElementById('payResidentId')?.value;
+    const month      = document.getElementById('payMonth')?.value;
+    const year       = document.getElementById('payYear')?.value;
+
+    if (!residentId || !month || !year) {
+        resetPreviewBox();
+        return;
+    }
+
+    const body = new FormData();
+    body.append('_token', CSRF_TOKEN);
+    body.append('resident_id', residentId);
+    body.append('month', month);
+    body.append('year', year);
+    body.append('discount_amount', document.getElementById('payDiscount')?.value || 0);
+    body.append('fine_amount', document.getElementById('payFine')?.value || 0);
+    body.append('cash_paid_amount', document.getElementById('payCash')?.value || 0);
+    body.append('upi_paid_amount', document.getElementById('payUpi')?.value || 0);
+
+    try {
+        const res = await fetch(PREVIEW_URL, {
+            method: 'POST',
+            headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': CSRF_TOKEN },
+            body
+        });
+        const data = await res.json();
+
+        if (data.success) {
+            document.getElementById('previewRent').textContent     = '₹' + formatNumber(data.preview.rent_amount);
+            document.getElementById('previewDiscount').textContent = '₹' + formatNumber(data.preview.discount_amount);
+            document.getElementById('previewDue').textContent      = '₹' + formatNumber(data.preview.total_due);
+            document.getElementById('previewPaid').textContent     = '₹' + formatNumber(data.preview.paid_amount);
+            document.getElementById('previewBalance').textContent  = '₹' + formatNumber(data.preview.balance_amount);
+
+            const statusEl = document.getElementById('previewStatus');
+            statusEl.textContent = data.preview.status;
+            statusEl.className = 'pm-preview-status ' + data.preview.status;
+
+            const rentEl = document.getElementById('payRent');
+            if (rentEl && (!rentEl.value || Number(rentEl.value) === 0)) {
+                rentEl.value = data.preview.rent_amount;
+            }
+        }
+    } catch (err) {
+        console.error('preview failed', err);
+    }
+}
+
+function resetPreviewBox() {
+    document.getElementById('previewRent').textContent = '₹0';
+    document.getElementById('previewDiscount').textContent = '₹0';
+    document.getElementById('previewDue').textContent = '₹0';
+    document.getElementById('previewPaid').textContent = '₹0';
+    document.getElementById('previewBalance').textContent = '₹0';
+    const statusEl = document.getElementById('previewStatus');
+    statusEl.textContent = '—';
+    statusEl.className = 'pm-preview-status';
 }
 
 // ─────────────────────────────────────────
@@ -725,14 +853,12 @@ async function loadPayments() {
             return;
         }
 
-        // Summary counts
         document.getElementById('summaryPaidCount').textContent    = data.stats.paid || 0;
         document.getElementById('summaryPartialCount').textContent = data.stats.partial || 0;
         document.getElementById('summaryUnpaidCount').textContent  = data.stats.unpaid || 0;
         document.getElementById('summaryPendingCount').textContent = data.stats.pending || 0;
         document.getElementById('summaryTotal').textContent        = data.stats.total || 0;
 
-        // Summary amounts
         document.getElementById('summaryPaid').textContent    = '₹' + formatNumber(data.stats.paid_amount || 0);
         document.getElementById('summaryPartial').textContent = '₹' + formatNumber(data.stats.partial_amount || 0);
         document.getElementById('summaryUnpaid').textContent  = '₹' + formatNumber(data.stats.unpaid_amount || 0);
@@ -869,7 +995,7 @@ function renderTable(rows) {
 }
 
 // ─────────────────────────────────────────
-// OPEN PAY MODAL (from row — no manual selector)
+// OPEN PAY MODAL
 // ─────────────────────────────────────────
 function openPayModal(row) {
     document.getElementById('manualResidentSelector').style.display = 'none';
@@ -898,6 +1024,8 @@ function openPayModal(row) {
     document.getElementById('payDate').value     = new Date().toISOString().slice(0, 10);
     document.getElementById('payTransactionId').value = '';
     document.getElementById('payRemark').value = '';
+
+    schedulePreview();
 
     new bootstrap.Modal(document.getElementById('paymentModal')).show();
 }
@@ -947,6 +1075,8 @@ async function openEditPayment(row) {
         document.getElementById('payDate').value     = p.payment_date ? p.payment_date.substring(0, 10) : new Date().toISOString().slice(0, 10);
         document.getElementById('payTransactionId').value = p.transaction_id || '';
         document.getElementById('payRemark').value = p.remark || '';
+
+        schedulePreview();
 
         new bootstrap.Modal(document.getElementById('paymentModal')).show();
     } catch (err) {
@@ -1021,16 +1151,16 @@ function openManualPaymentModal() {
     document.getElementById('payMonth').value = document.getElementById('pmMonthFilter').value;
     document.getElementById('payYear').value = document.getElementById('pmYearFilter').value;
 
-    // Show the manual selector
     document.getElementById('manualResidentSelector').style.display = 'block';
     document.getElementById('manualSummaryBox').style.display = 'none';
 
-    // Reset dropdowns
     document.getElementById('manualHostelId').value = '';
     document.getElementById('manualRoomId').innerHTML = '<option value="">Select Hostel First</option>';
     document.getElementById('manualRoomId').disabled = true;
     document.getElementById('manualResidentDropdown').innerHTML = '<option value="">Select Room First</option>';
     document.getElementById('manualResidentDropdown').disabled = true;
+
+    resetPreviewBox();
 
     new bootstrap.Modal(document.getElementById('paymentModal')).show();
 }
@@ -1125,6 +1255,7 @@ document.getElementById('manualResidentDropdown')?.addEventListener('change', fu
     if (!residentId) {
         summaryBox.style.display = 'none';
         document.getElementById('payResidentId').value = '';
+        resetPreviewBox();
         return;
     }
 
@@ -1149,6 +1280,8 @@ document.getElementById('manualResidentDropdown')?.addEventListener('change', fu
     document.getElementById('payTotalDue').textContent = '₹' + formatNumber(rent);
 
     summaryBox.style.display = 'block';
+
+    schedulePreview();
 });
 
 // ─────────────────────────────────────────
@@ -1166,6 +1299,17 @@ document.getElementById('pmHostelFilter').addEventListener('change', loadPayment
 document.getElementById('pmMonthFilter').addEventListener('change', loadPayments);
 document.getElementById('pmYearFilter').addEventListener('change', loadPayments);
 document.getElementById('pmStatusFilter').addEventListener('change', loadPayments);
+
+// ─────────────────────────────────────────
+// ✅ PREVIEW LISTENERS
+// ─────────────────────────────────────────
+['payMonth','payYear','payRent','payDiscount','payFine','payCash','payUpi'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+        el.addEventListener('input', schedulePreview);
+        el.addEventListener('change', schedulePreview);
+    }
+});
 
 // ─────────────────────────────────────────
 // HELPERS
@@ -1189,7 +1333,6 @@ document.addEventListener('DOMContentLoaded', function () {
 
 // =========================================================
 // BULK PAYMENT UPLOAD
-// Uses PaymentController bulk template, preview and import routes.
 // =========================================================
 
 let bulkPaymentToken = null;
@@ -1202,6 +1345,7 @@ function downloadBulkTemplate() {
     document.getElementById('bulkYear').value = appliedFilters.year;
     window.location.href = "{{ route('admin.payments.bulk-template') }}?" + new URLSearchParams(appliedFilters).toString();
 }
+
 function openBulkPaymentModal() {
     if (paymentsLoading || !appliedFilters || JSON.stringify(getFilters()) !== JSON.stringify(appliedFilters)) {
         showToast('Please wait until selected filters are loaded.', 'error'); return;
@@ -1209,10 +1353,8 @@ function openBulkPaymentModal() {
     const form = document.getElementById('bulkPaymentForm');
     form.reset();
 
-    document.getElementById('bulkMonth').value =
-        document.getElementById('pmMonthFilter').value;
-    document.getElementById('bulkYear').value =
-        document.getElementById('pmYearFilter').value;
+    document.getElementById('bulkMonth').value = document.getElementById('pmMonthFilter').value;
+    document.getElementById('bulkYear').value = document.getElementById('pmYearFilter').value;
 
     document.getElementById('bulkPreviewArea').style.display = 'none';
     document.getElementById('bulkImportResult').style.display = 'none';
@@ -1393,7 +1535,6 @@ async function importBulkPayments() {
         button.innerHTML = originalHtml;
     }
 }
-
 
 </script>
 @endpush

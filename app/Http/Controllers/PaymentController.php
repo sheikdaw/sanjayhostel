@@ -753,7 +753,92 @@ class PaymentController extends Controller
     }
 
     /* =========================================================
-     |  STORE
+     |  🔍 RATE PREVIEW (UI dynamic display)
+     ========================================================= */
+
+    public function previewRent(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'resident_id'      => 'required|exists:residents,id',
+            'month'            => 'required|integer|min:1|max:12',
+            'year'             => 'required|integer|min:2020|max:2100',
+            'discount_amount'  => 'nullable|numeric|min:0',
+            'fine_amount'      => 'nullable|numeric|min:0',
+            'cash_paid_amount' => 'nullable|numeric|min:0',
+            'upi_paid_amount'  => 'nullable|numeric|min:0',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(['success' => false, 'errors' => $validator->errors()], 422);
+        }
+
+        $resident = Resident::findOrFail($request->resident_id);
+
+        if (!auth()->user()->hasAccessToHostel($resident->hostel_id)) {
+            return response()->json(['success' => false, 'message' => 'No access'], 403);
+        }
+
+        $monthStart = Carbon::create((int) $request->year, (int) $request->month, 1)->startOfMonth();
+
+        $hasStay = ResidentStay::where('resident_id', $resident->id)
+            ->whereDate('join_date', '<=', $monthStart->copy()->endOfMonth())
+            ->where(function ($q) use ($monthStart) {
+                $q->whereNull('vacate_date')
+                  ->orWhereDate('vacate_date', '>=', $monthStart);
+            })
+            ->exists();
+
+        if (!$hasStay) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Resident did not stay during this month.',
+            ], 422);
+        }
+
+        $existing = Payment::where('resident_id', $resident->id)
+            ->where('month', $request->month)
+            ->where('year', $request->year)
+            ->first();
+
+        $rent = $existing
+            ? (float) $existing->rent_amount
+            : (float) ResidentStay::rentForMonth($resident->id, $monthStart);
+
+        $discount = (float) ($request->discount_amount ?? 0);
+        $fine     = (float) ($request->fine_amount ?? 0);
+        $cash     = (float) ($request->cash_paid_amount ?? 0);
+        $upi      = (float) ($request->upi_paid_amount ?? 0);
+
+        // Manual entry: no auto date discount. Only what user typed.
+        $totalDiscount = $discount;
+
+        $gross   = round($rent + $fine, 2);
+        $due     = round(max(0, $gross - $totalDiscount), 2);
+        $paid    = round($cash + $upi, 2);
+        $balance = round(max(0, $due - $paid), 2);
+
+        $status = $balance <= 0
+            ? 'PAID'
+            : ($paid > 0 ? 'PARTIAL' : 'PENDING');
+
+        return response()->json([
+            'success' => true,
+            'preview' => [
+                'rent_amount'      => $rent,
+                'fine_amount'      => $fine,
+                'discount_amount'  => $totalDiscount,
+                'date_discount'    => 0,          // manual entry never auto
+                'total_due'        => $due,
+                'paid_amount'      => $paid,
+                'balance_amount'   => $balance,
+                'status'           => $status,
+                'existing_payment' => $existing ? true : false,
+            ],
+        ]);
+    }
+
+    /* =========================================================
+     |  STORE  (manual entry → NO auto date discount)
      ========================================================= */
 
     public function store(Request $request)
@@ -828,20 +913,10 @@ class PaymentController extends Controller
             $cash     = (float) ($request->cash_paid_amount ?? 0);
             $upi      = (float) ($request->upi_paid_amount ?? 0);
 
-            // Date discount based on payment_date
-            $dateDiscount = $this->getDateBasedDiscount(
-                Carbon::parse($request->payment_date), $monthStart
-            );
-
-            /* ✅ DISCOUNT LOGIC:
-             |  - Frontend discount > 0 → trust it (already combined manual + date)
-             |  - Frontend discount = 0 → auto-apply date discount
+            /* ✅ MANUAL ENTRY:
+             |  No auto date discount. Whatever the user typed is final.
              */
-            if ($discount > 0) {
-                $totalDiscount = $discount;                    // Frontend combined value
-            } else {
-                $totalDiscount = $discount + $dateDiscount;   // 0 + auto date
-            }
+            $totalDiscount = $discount;
 
             // Calculate in integer paise; reject unsupported excess credit.
             $gross = (int) round($rent * 100) + (int) round($fine * 100);
@@ -917,15 +992,11 @@ class PaymentController extends Controller
 
             $this->syncAccessAfterPayment($resident);
 
-            // ✅ Response: applied discount info correct-a kaata
-            $appliedDateDiscount = ($discount > 0) ? 0 : $dateDiscount;
-
             return response()->json([
                 'success' => true,
-                'message' => 'Payment saved! Receipt: ' . $payment->receipt_no
-                    . ($appliedDateDiscount > 0 ? ' (Date discount ₹' . $appliedDateDiscount . ' applied)' : ''),
+                'message' => 'Payment saved! Receipt: ' . $payment->receipt_no,
                 'payment' => $payment,
-                'date_discount_applied' => $appliedDateDiscount,
+                'date_discount_applied' => 0,
             ]);
         } catch (\Exception $e) {
             DB::rollBack();
@@ -950,7 +1021,7 @@ class PaymentController extends Controller
     }
 
     /* =========================================================
-     |  UPDATE
+     |  UPDATE  (manual entry → NO auto date discount)
      ========================================================= */
 
     public function update(Request $request, $id)
@@ -985,21 +1056,10 @@ class PaymentController extends Controller
             $cash     = (float) ($request->cash_paid_amount ?? 0);
             $upi      = (float) ($request->upi_paid_amount ?? 0);
 
-            // Date discount based on submitted payment_date
-            $originalDateDisc = $this->getDateBasedDiscount(
-                Carbon::parse($request->payment_date),
-                Carbon::create((int) $payment->year, (int) $payment->month, 1)
-            );
-
-            /* ✅ DISCOUNT LOGIC (same as store):
-             |  - Frontend discount > 0 → trust it (already combined manual + date)
-             |  - Frontend discount = 0 → auto-apply date discount
+            /* ✅ MANUAL ENTRY:
+             |  No auto date discount. Whatever the user typed is final.
              */
-            if ($discount > 0) {
-                $totalDiscount = $discount;                          // Frontend combined value
-            } else {
-                $totalDiscount = $discount + $originalDateDisc;     // 0 + auto date
-            }
+            $totalDiscount = $discount;
 
             // Calculate in integer paise; reject unsupported excess credit.
             $gross = (int) round($rent * 100) + (int) round($fine * 100);
@@ -1127,6 +1187,7 @@ class PaymentController extends Controller
     {
         $this->syncAccessAfterPayment($resident);
     }
+
     public function bulkTemplate(Request $request)
     {
         $request->validate(['month'=>'required|integer|min:1|max:12','year'=>'required|integer|min:2020|max:2100']);
@@ -1152,6 +1213,10 @@ class PaymentController extends Controller
         foreach(range('A','P') as $col) $sheet->getColumnDimension($col)->setAutoSize(true);
         return response()->streamDownload(function() use ($book) { (new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($book))->save('php://output'); }, 'bulk-payments-'.$result['year'].'-'.$result['month'].'.xlsx');
     }
+
+    /* =========================================================
+     |  BULK PREVIEW  (Excel → AUTO date discount allowed)
+     ========================================================= */
 
     public function bulkPreview(Request $request)
     {
@@ -1188,6 +1253,10 @@ class PaymentController extends Controller
                 $rent=ResidentStay::rentForMonth($id,$start);
                 $discount=(float)$payload['discount_amount'] ?: $this->getDateBasedDiscount(Carbon::parse($date),$start);
                 if(round(($row['amount']+$discount)*100)>round($rent*100)) throw new \RuntimeException('Amount exceeds payable rent');
+
+                // ✅ Force resolved discount into payload so store() uses it as-is
+                $payload['discount_amount'] = $discount;
+
                 $seen[$id]=true; if($ref!=='') $refs[$ref]=true;
                 $row['status']='VALID'; $row['message']='Ready to import'; $valid[]=['row'=>$row,'payload'=>$payload];
             } catch (\Throwable $e) { $row['message']=$e instanceof \RuntimeException ? $e->getMessage() : 'Invalid row'; }
@@ -1197,6 +1266,10 @@ class PaymentController extends Controller
         $request->session()->put('bulk_payment_preview',['token'=>$token,'user'=>auth()->id(),'expires'=>now()->addMinutes(20)->timestamp,'rows'=>$valid]);
         return response()->json(['success'=>true,'token'=>$token,'summary'=>$summary,'rows'=>$rows]);
     }
+
+    /* =========================================================
+     |  BULK IMPORT
+     ========================================================= */
 
     public function bulkImport(Request $request)
     {
