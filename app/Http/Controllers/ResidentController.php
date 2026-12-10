@@ -706,10 +706,16 @@ HTML;
                 try { $this->deleteFile($file); } catch (\Throwable $cleanup) { report($cleanup); }
             }
             report($e);
-            return response()->json([
-                'success' => false,
-                'message' => 'Failed to update resident.',
-            ], 500);
+           return response()->json([
+    'success' => false,
+    'message' => 'Failed to update resident.',
+    'error' => config('app.debug')
+        ? $e->getMessage()
+        : 'Internal server error.',
+    'line' => config('app.debug')
+        ? $e->getLine()
+        : null,
+], 500);
         }
     }
 

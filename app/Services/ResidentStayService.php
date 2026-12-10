@@ -172,4 +172,84 @@ class ResidentStayService
             $month
         );
     }
+    public function updateMonthlyRent(
+    Resident $resident,
+    float $newRent
+): void {
+
+    DB::transaction(function () use ($resident, $newRent) {
+
+        $resident = Resident::whereKey($resident->id)
+            ->lockForUpdate()
+            ->firstOrFail();
+
+        $newRent = round($newRent, 2);
+
+        if (
+            !is_finite($newRent) ||
+            $newRent < 0 ||
+            $newRent > 99999999.99
+        ) {
+            throw new RuntimeException(
+                'Invalid monthly rent amount.'
+            );
+        }
+
+        $oldRent = round(
+            (float) $resident->rent_amount,
+            2
+        );
+
+        // No change required.
+        if ($oldRent === $newRent) {
+            return;
+        }
+
+        // Only active residents can update rent.
+        if ($resident->status !== 'ACTIVE') {
+            throw new RuntimeException(
+                'Monthly rent can only be updated for active residents.'
+            );
+        }
+
+        // Find current active stay.
+        $stays = ResidentStay::where(
+                'resident_id',
+                $resident->id
+            )
+            ->whereNull('vacate_date')
+            ->lockForUpdate()
+            ->get();
+
+        if ($stays->count() !== 1) {
+            throw new RuntimeException(
+                'Invalid active stay history.'
+            );
+        }
+
+        $stay = $stays->first();
+
+        // New rent applicable from current month.
+        $effectiveMonth = Carbon::now(
+                config('app.timezone', 'Asia/Kolkata')
+            )
+            ->startOfMonth()
+            ->toDateString();
+
+        // Save historical rent change.
+        $stay->rentHistories()->updateOrCreate(
+            [
+                'effective_from' => $effectiveMonth,
+            ],
+            [
+                'rent_amount' => $newRent,
+            ]
+        );
+
+        // Update current resident rent.
+        $resident->update([
+            'rent_amount' => $newRent,
+        ]);
+    });
+}
 }

@@ -36,6 +36,7 @@ class ResidentStay extends Model
     {
         return self::monthQuery($residentId, $month)->exists();
     }
+
     public static function rentForMonth(int $residentId, Carbon $month, float $fallback = 0): float
     {
         $stay = self::monthQuery($residentId, $month)->with('rentHistories')->orderByDesc('join_date')->orderByDesc('id')->first();
