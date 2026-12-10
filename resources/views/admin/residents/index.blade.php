@@ -1125,7 +1125,8 @@
                             </div>
                             <div class="rs-form-group">
                                 <label class="rs-form-label">Vacate Date</label>
-                                <input type="date" class="rs-form-control" id="vacate_date" name="vacate_date">
+                                <input type="date" class="rs-form-control" id="vacate_date" name="vacate_date" max="{{ now()->toDateString() }}">
+                                <small class="rs-form-hint">Enter actual vacate date to vacate or correct an existing date. Use Reactivate to reopen a stay.</small>
                                 <div class="rs-form-error" id="error_vacate_date"></div>
                             </div>
                         </div>

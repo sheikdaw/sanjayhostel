@@ -193,7 +193,7 @@ class PublicPaymentController extends Controller
         $order = $this->parseOrderId($orderId);
         abort_unless($order, 400, 'Invalid order');
         if (!$parsed['success']) {
-            return response()->json(['success'=>false,'message'=>'Payment not confirmed'], 422);
+            return response()->json(['success' => false, 'message' => 'Payment not confirmed'], 422);
         }
         $txn = strtoupper((string) $parsed['gateway_txn_id']);
         abort_unless(preg_match('/^[A-Z0-9_-]{6,100}$/D', $txn) && $parsed['amount'] > 0, 422);
@@ -214,7 +214,7 @@ class PublicPaymentController extends Controller
         } finally {
             $db->selectOne('SELECT RELEASE_LOCK(?) AS released', [$lock]);
         }
-        return $request->expectsJson() ? response()->json(['success'=>true]) : redirect()->route('public.payment.success', ['order'=>$orderId]);
+        return $request->expectsJson() ? response()->json(['success' => true]) : redirect()->route('public.payment.success', ['order' => $orderId]);
     }
 
     /* =========================================================
@@ -245,7 +245,9 @@ class PublicPaymentController extends Controller
     private function verifyCallback(array $data): ?array
     {
         if (!config('services.axis.secret_key') || !isset($data['amount']) || !is_scalar($data['amount']) || !preg_match('/^\d{1,8}(?:\.\d{1,2})?$/D', (string) $data['amount'])) return null;
-        foreach (['signature','order_id','txn_id','status'] as $key) { if (!isset($data[$key]) || !is_string($data[$key])) return null; }
+        foreach (['signature', 'order_id', 'txn_id', 'status'] as $key) {
+            if (!isset($data[$key]) || !is_string($data[$key])) return null;
+        }
         $received = $data['signature'];
 
         $payload = [];
@@ -412,7 +414,7 @@ class PublicPaymentController extends Controller
     |--------------------------------------------------------------------------
     */
 
-        $stays = ResidentStay::where('resident_id', $resident->id)
+        $stays = ResidentStay::with('rentHistories')->where('resident_id', $resident->id)
             ->orderBy('join_date')
             ->get();
 
@@ -442,7 +444,7 @@ class PublicPaymentController extends Controller
                             $vacateDate->gte($monthStart)
                         );
                 })
-                ->sortByDesc('join_date')
+                ->sortByDesc(fn($stay) => $stay->join_date->format('Y-m-d') . '-' . str_pad((string) $stay->id, 20, '0', STR_PAD_LEFT))
                 ->first();
         };
 
@@ -488,9 +490,7 @@ class PublicPaymentController extends Controller
             } elseif ($stay) {
 
                 // Charge only when Stay History confirms occupancy.
-                $monthRent = (float) (
-                    $stay->rent_amount ?? $resident->rent_amount
-                );
+                $monthRent = $stay->applicableRent($cursor);
 
                 // No new date discount for previous unrecorded months.
                 $due = max(0, $monthRent);
@@ -596,9 +596,7 @@ class PublicPaymentController extends Controller
          * Use the rent snapshot from Stay History.
          */
 
-            $rent = (float) (
-                $currentStay->rent_amount ?? $resident->rent_amount
-            );
+            $rent = $currentStay->applicableRent($currentMonthStart);
 
             $dateDiscount = $this->getDateBasedDiscount($asOf);
 
@@ -843,8 +841,8 @@ class PublicPaymentController extends Controller
     {
         $phone = preg_replace('/[\s()+-]/', '', $rawPhone);
         if (!preg_match('/^(?:91)?([6-9][0-9]{9})$/D', $phone, $m)) return null;
-        $matches = Resident::with(['room','bed'])->where('hostel_id',$hostelId)
-            ->where('status','ACTIVE')->whereRaw("REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(phone,' ',''),'-',''),'+',''),'(',''),')','') IN (?,?)", [$m[1], '91'.$m[1]])->limit(2)->get();
+        $matches = Resident::with(['room', 'bed'])->where('hostel_id', $hostelId)
+            ->where('status', 'ACTIVE')->whereRaw("REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(phone,' ',''),'-',''),'+',''),'(',''),')','') IN (?,?)", [$m[1], '91' . $m[1]])->limit(2)->get();
         return $matches->count() === 1 ? $matches->first() : null;
     }
 
@@ -930,13 +928,13 @@ class PublicPaymentController extends Controller
         $verified = app(\App\Services\BankVerificationService::class)
             ->verify($hostel->id, $resident->id, $utr, $amount, $data['payment_date']);
         if (!$verified) {
-            return response()->json(['success'=>false,'message'=>'Bank verification unavailable or not confirmed. No rent credit applied. Retry with the same reference; do not pay again.'], 503);
+            return response()->json(['success' => false, 'message' => 'Bank verification unavailable or not confirmed. No rent credit applied. Retry with the same reference; do not pay again.'], 503);
         }
         $db = DB::connection();
         // MySQL/MariaDB advisory lock serializes public UPI credits across residents.
         $lock = 'hostel_public_upi_credit_v1';
         if ((int) $db->selectOne('SELECT GET_LOCK(?, 10) AS acquired', [$lock])->acquired !== 1) {
-            return response()->json(['success'=>false,'message'=>'Payment processing busy. Retry the same reference.'], 503);
+            return response()->json(['success' => false, 'message' => 'Payment processing busy. Retry the same reference.'], 503);
         }
         try {
             $db->transaction(function () use ($resident, $hostel, $data, $utr, $amount) {
@@ -956,13 +954,13 @@ class PublicPaymentController extends Controller
                     $balance = ($available - $credit) / 100;
                     $refs = trim(($payment->transaction_id ?? '') . ',' . $utr, ',');
                     if (strlen($refs) > 255) abort(422, 'Reference storage limit reached. Contact management.');
-                    $entry = $data['payment_date'].' | UPI | INR '.number_format($credit/100,2,'.','').' | '.$utr.' | Bank verified';
-                    if (!empty($data['note'])) $entry .= ' | '.str_replace(["\r", "\n"], ' ', $data['note']);
-                    $remark = trim(($payment->remark ?? '')."\n".$entry);
+                    $entry = $data['payment_date'] . ' | UPI | INR ' . number_format($credit / 100, 2, '.', '') . ' | ' . $utr . ' | Bank verified';
+                    if (!empty($data['note'])) $entry .= ' | ' . str_replace(["\r", "\n"], ' ', $data['note']);
+                    $remark = trim(($payment->remark ?? '') . "\n" . $entry);
                     if (strlen($remark) > 65000) abort(422, 'Remark storage limit reached. Contact management.');
-                    $values = ['upi_paid_amount'=>round((float)($payment->upi_paid_amount ?? 0)+$credit/100,2), 'balance_amount'=>$balance, 'status'=>$balance > 0 ? 'PARTIAL':'PAID', 'payment_type'=>($payment->cash_paid_amount ?? 0)>0?'both':'upi', 'transaction_id'=>$refs, 'remark'=>$remark, 'payment_date'=>$data['payment_date']];
+                    $values = ['upi_paid_amount' => round((float)($payment->upi_paid_amount ?? 0) + $credit / 100, 2), 'balance_amount' => $balance, 'status' => $balance > 0 ? 'PARTIAL' : 'PAID', 'payment_type' => ($payment->cash_paid_amount ?? 0) > 0 ? 'both' : 'upi', 'transaction_id' => $refs, 'remark' => $remark, 'payment_date' => $data['payment_date']];
                     if ($payment) $payment->update($values);
-                    else Payment::create($values + ['resident_id'=>$resident->id,'month'=>$alloc['month'],'year'=>$alloc['year'],'receipt_no'=>'RCPT-'.date('Ymd').'-'.strtoupper(Str::random(12)), 'rent_amount'=>$alloc['rent'],'discount_amount'=>$alloc['discount'],'fine_amount'=>$alloc['fine'],'cash_paid_amount'=>0]);
+                    else Payment::create($values + ['resident_id' => $resident->id, 'month' => $alloc['month'], 'year' => $alloc['year'], 'receipt_no' => 'RCPT-' . date('Ymd') . '-' . strtoupper(Str::random(12)), 'rent_amount' => $alloc['rent'], 'discount_amount' => $alloc['discount'], 'fine_amount' => $alloc['fine'], 'cash_paid_amount' => 0]);
                     $remaining -= $credit;
                 }
                 if ($remaining !== 0) abort(422, 'Amount exceeds outstanding rent or month already paid. No credit applied; contact management for reconciliation.');
@@ -970,6 +968,6 @@ class PublicPaymentController extends Controller
         } finally {
             $db->selectOne('SELECT RELEASE_LOCK(?) AS released', [$lock]);
         }
-        return response()->json(['success'=>true,'message'=>'Bank verified and rent credited.']);
+        return response()->json(['success' => true, 'message' => 'Bank verified and rent credited.']);
     }
 }

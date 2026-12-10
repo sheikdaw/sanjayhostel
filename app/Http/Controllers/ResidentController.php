@@ -378,7 +378,7 @@ HTML;
             'dob'              => 'required|date|before:today',
             'joining_date'     => 'required|date|before_or_equal:today',
             'food_status'      => 'required|in:WITH_FOOD,WITHOUT_FOOD',
-            'rent_amount'      => 'required|numeric|min:0',
+            'rent_amount'      => 'required|numeric|min:0|max:99999999.99|decimal:0,2',
             'deposit_amount'   => 'nullable|numeric|min:0',
             'status'           => 'nullable|in:ACTIVE,VACATED',
             'biometric_access' => 'nullable|boolean',
@@ -513,7 +513,7 @@ HTML;
             'joining_date'     => 'required|date|before_or_equal:today',
             'vacate_date'      => 'nullable|date|after_or_equal:joining_date|before_or_equal:today',
             'food_status'      => 'required|in:WITH_FOOD,WITHOUT_FOOD',
-            'rent_amount'      => 'required|numeric|min:0',
+            'rent_amount'      => 'required|numeric|min:0|max:99999999.99|decimal:0,2',
             'deposit_amount'   => 'nullable|numeric|min:0',
             'status'           => 'required|in:ACTIVE,VACATED',
             'employee_code'    => [
@@ -551,22 +551,38 @@ HTML;
                 ? \Illuminate\Support\Carbon::parse($data['vacate_date'])->toDateString()
                 : null;
 
+            // A date entered in Edit Resident is an explicit vacate request.
+            $newVacateDate = $data['vacate_date'];
+            $oldVacateDate = $resident->vacate_date?->toDateString();
+            $vacateChanged = $newVacateDate !== $oldVacateDate;
+            $closingStay = $resident->status === 'ACTIVE' && $newVacateDate !== null;
+            if ($newVacateDate !== null) {
+                $data['status'] = 'VACATED';
+            }
             $protectedChanges = [];
-            foreach (['status', 'joining_date', 'vacate_date', 'rent_amount', 'hostel_id'] as $field) {
+            foreach (['joining_date', 'hostel_id'] as $field) {
                 $current = match ($field) {
-                    'joining_date', 'vacate_date' => $resident->{$field}?->toDateString(),
-                    'rent_amount' => round((float) $resident->{$field}, 2),
-                    'hostel_id' => (int) $resident->{$field},
-                    default => $resident->{$field},
+                    'joining_date' => $resident->joining_date?->toDateString(),
+                    'hostel_id' => (int) $resident->hostel_id,
                 };
                 $incoming = match ($field) {
-                    'rent_amount' => round((float) $data[$field], 2),
                     'hostel_id' => (int) $data[$field],
                     default => $data[$field],
                 };
                 if ($incoming !== $current) $protectedChanges[] = $field;
             }
-            if ($resident->status === 'VACATED') {
+            $newRent = round((float) $data['rent_amount'], 2);
+            $rentChanged = $newRent !== round((float) $resident->rent_amount, 2);
+            if ($rentChanged && ($resident->status !== 'ACTIVE' || $closingStay)) {
+                $protectedChanges[] = 'rent_amount';
+            }
+            if (!$closingStay && $data['status'] !== $resident->status) {
+                $protectedChanges[] = 'status';
+            }
+            if ($resident->status === 'VACATED' && !$newVacateDate) {
+                $protectedChanges[] = 'vacate_date';
+            }
+            if ($resident->status === 'VACATED' || $closingStay) {
                 foreach (['bed_id', 'room_id'] as $field) {
                     if ((int) $data[$field] !== (int) $resident->{$field}) $protectedChanges[] = $field;
                 }
@@ -579,9 +595,54 @@ HTML;
                     'protected_fields' => $protectedChanges,
                 ], 422);
             }
+            if ($vacateChanged || $closingStay) {
+                $stays = ResidentStay::where('resident_id', $resident->id)
+                    ->orderByDesc('join_date')->orderByDesc('id')->lockForUpdate()->get();
+                $stay = $stays->first();
+                $openCount = $stays->whereNull('vacate_date')->count();
+                if (!$stay || $newVacateDate < $stay->join_date->toDateString()
+                    || ($closingStay && ($stay->vacate_date !== null || $openCount !== 1))
+                    || (!$closingStay && ($openCount !== 0 || $stay->vacate_date?->toDateString() !== $oldVacateDate))) {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => 'Invalid or inconsistent latest stay history.'], 422);
+                }
+                // Never silently invalidate a recorded monthly payment.
+                $stay->vacate_date = $newVacateDate;
+                foreach ($resident->payments()->lockForUpdate()->get() as $payment) {
+                    $month = \Carbon\Carbon::create((int) $payment->year, (int) $payment->month, 1);
+                    $start = $month->copy()->startOfMonth()->toDateString();
+                    $end = $month->copy()->endOfMonth()->toDateString();
+                    $overlaps = $stays->contains(function ($item) use ($start, $end) {
+                        return $item->join_date->toDateString() <= $end
+                            && (!$item->vacate_date || $item->vacate_date->toDateString() >= $start);
+                    });
+                    if (!$overlaps && ResidentStay::appliesToMonth($resident->id, $month)) {
+                        DB::rollBack();
+                        return response()->json(['success' => false, 'message' => 'Date correction would invalidate a payment for ' . $month->format('M Y') . '. Reconcile that payment first.'], 422);
+                    }
+                }
+                if ($closingStay) {
+                    app(ResidentStayService::class)->closeStay($resident, $newVacateDate);
+                } else {
+                    $stay->save();
+                }
+            }
+            if ($rentChanged) {
+                try {
+                    app(ResidentStayService::class)->updateMonthlyRent($resident, $newRent);
+                    $resident->refresh();
+                } catch (\DomainException $e) {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
+                }
+            }
             // Never rewrite historical fields during a profile edit.
             foreach (['status', 'joining_date', 'vacate_date', 'rent_amount', 'hostel_id'] as $field) {
                 unset($data[$field]);
+            }
+            if ($vacateChanged || $closingStay) {
+                $data['vacate_date'] = $newVacateDate;
+                $data['status'] = 'VACATED';
             }
             $data['hostel_id'] = $resident->hostel_id;
             $room = Room::whereKey($data['room_id'])->where('hostel_id', $data['hostel_id'])->first();

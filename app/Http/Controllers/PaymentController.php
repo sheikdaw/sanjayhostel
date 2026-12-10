@@ -144,7 +144,7 @@ class PaymentController extends Controller
         }
 
         // Load Stay History.
-        $allStays = ResidentStay::whereIn('resident_id', $residentIds)
+        $allStays = ResidentStay::with('rentHistories')->whereIn('resident_id', $residentIds)
             ->orderBy('join_date')
             ->orderBy('id')
             ->get()
@@ -204,16 +204,12 @@ class PaymentController extends Controller
             $previousPending = 0;
             $previousPendingMonths = [];
 
+            // Billing starts at the first recorded stay, not the first payment.
             $firstStay = $allStays->get($resident->id, collect())->first();
-            $firstPaymentMonth = collect(array_keys($paymentsByResident[$resident->id] ?? []))->sort()->first();
-            $startDates = array_filter([
-                $firstStay?->join_date?->format('Y-m-d'),
-                $firstPaymentMonth ? $firstPaymentMonth . '-01' : null,
-            ]);
-            if (!$startDates) {
+            if (!$firstStay) {
                 continue;
             }
-            $joinMonth = Carbon::parse(min($startDates))->startOfMonth();
+            $joinMonth = Carbon::parse($firstStay->join_date)->startOfMonth();
 
             /*
         |--------------------------------------------------------------------------
@@ -231,40 +227,19 @@ class PaymentController extends Controller
 
                 $stay = $getStayForMonth($resident->id, $cursor);
 
+                // A gap between stays is never a billable month.
+                if (!$stay) {
+                    $cursor->addMonth();
+                    continue;
+                }
+
                 if (count($payments) > 0) {
-
-                    /*
-                 * Existing payment:
-                 * Always trust its saved balance.
-                 * Do not recalculate or overwrite old payment information.
-                 *
-                 * This also preserves previously recorded pending amounts.
-                 */
-                    $dueThisMonth = 0;
-
+                    $dueThisMonth = 0.0;
                     foreach ($payments as $payment) {
-                        $dueThisMonth += (float) $payment->balance_amount;
+                        $dueThisMonth += max(0, (float) $payment->balance_amount);
                     }
-                } elseif ($stay) {
-
-                    /*
-                 * No payment record:
-                 * Generate rent only if Stay History confirms occupancy.
-                 */
-                    $monthRent = (float) (
-                        $stay->rent_amount ?? $resident->rent_amount
-                    );
-
-                    $monthDiscount = $this->getHistoricalMonthDiscount(
-                        (int) $cursor->month,
-                        (int) $cursor->year
-                    );
-
-                    $dueThisMonth = max(0, $monthRent - $monthDiscount);
                 } else {
-
-                    // No stay and no payment record: no rent for this month.
-                    $dueThisMonth = 0;
+                    $dueThisMonth = max(0, $stay->applicableRent($cursor));
                 }
 
                 if ($dueThisMonth > 0) {
@@ -294,6 +269,11 @@ class PaymentController extends Controller
                 $resident->id,
                 $selectedMonthStart
             );
+
+            // Preserve database records, but exclude out-of-stay payments from rent reports.
+            if (!$currentStay) {
+                $currentPayments = [];
+            }
 
             $hasCurrentPayments = count($currentPayments) > 0;
 
@@ -350,9 +330,7 @@ class PaymentController extends Controller
             } elseif ($currentStay) {
 
                 // No payment yet: calculate rent from Stay History.
-                $currentRent = (float) (
-                    $currentStay->rent_amount ?? $resident->rent_amount
-                );
+                $currentRent = $currentStay->applicableRent($selectedMonthStart);
 
                 $totalDiscount = $todayDiscount;
 
